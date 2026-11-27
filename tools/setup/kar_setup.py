@@ -58,6 +58,7 @@ GAME_ENV = {
     "EDEN_NX2_NVN_COMPUTE_AT_CREATE": "idle",
     # precompile every stored compute program before the first frame (driver cache warm, pipelines discarded)
     "EDEN_NX2_NVN_PRECOMPILE": "1",
+    "NXRT_MEMORY_LIMIT_GB": "24",   # ~9 GB guest + renderer + DLSS: the Switch 2 default of 16 stopped it in play
 }
 
 
