@@ -54,6 +54,8 @@ GAME_ENV = {
     "NXRT_IPC_STUB_RESULT": "0",
     "NXRT_PROCESS_SYSTEM_RESOURCE_SIZE": "0x6000000",
     "NXRT_NVN_PRESENT_INTERVAL_HZ": "60",
+    # compute shaders compiled in the background at creation (idle priority), not at their first dispatch (scene stalls)
+    "EDEN_NX2_NVN_COMPUTE_AT_CREATE": "idle",
 }
 
 

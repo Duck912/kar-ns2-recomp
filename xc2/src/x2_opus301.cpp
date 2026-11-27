@@ -351,3 +351,123 @@ extern "C" void xc2_opus301_install() {
     force("_ZN2nn5codec49GetHardwareOpusDecoderCompletedDecodeRequestCountEPKNS0_23HardwareOpusDecoderTypeE", hle_completed);
     NXLOG_W(kTag, "hardware Opus entry points replaced by the SDK software OpusDecoder (XC2_301_OPUS)");
 }
+
+// ---- Kirby Air Riders: the synchronous hardware API ------------------------------------------------------------------------
+// Kirby (SDK 20.5) decodes its music with nn::codec::DecodeOpusInterleavedWithHardware and the multi-stream variant (no manager):
+// each hardware decoder becomes the SDK's software decoder of the same shape, and a decode call is the software decode with the
+// same arguments (Nintendo's 8-byte header + Opus packet in, interleaved PCM out). Without it the hwopus service decoded
+// silence (the music was missing).
+namespace {
+constexpr size_t kSoftMsState = 0x1000;   // OpusMultiStreamDecoderType is larger than the single-stream one; generous
+struct KarDec { uint64_t soft = 0, work = 0; bool multi = false; };
+std::mutex g_kar_mu;
+std::unordered_map<uint64_t, KarDec*> g_kar;   // the game's hardware decoder object -> software decoder
+KarDec* kar_of(uint64_t gd) { std::lock_guard lk(g_kar_mu); auto it = g_kar.find(gd); return it == g_kar.end() ? nullptr : it->second; }
+
+void kar_work_size(Ctx* c) { c->x[0] = 0x1000; }   // the host owns the software decoder's state: the game's buffer is not used
+
+uint64_t kar_init_common(Ctx* c, uint64_t gd, bool multi, const uint64_t* init_args, int n_init, const uint64_t* ws_args, int n_ws) {
+    KarDec* d = new KarDec();
+    d->multi = multi;
+    d->soft = reinterpret_cast<uint64_t>(std::calloc(1, multi ? kSoftMsState : kSoftState));
+    const uint64_t ws_fn = sym(multi ? "_ZN2nn5codec39GetOpusMultiStreamDecoderWorkBufferSizeEiiii" : "_ZN2nn5codec28GetOpusDecoderWorkBufferSizeEii");
+    const size_t ws = static_cast<size_t>(call(c, ws_fn, n_ws, ws_args));
+    d->work = reinterpret_cast<uint64_t>(std::calloc(1, ws ? ws : 1));
+    uint64_t a[8] = {};
+    a[0] = d->soft;
+    for (int i = 0; i < n_init; ++i) a[1 + i] = init_args[i];
+    a[1 + n_init] = d->work;
+    a[2 + n_init] = ws;
+    const uint64_t init_fn = sym(multi ? "_ZN2nn5codec32InitializeOpusMultiStreamDecoderEPNS0_26OpusMultiStreamDecoderTypeEiiiiPKhPvm"
+                                       : "_ZN2nn5codec21InitializeOpusDecoderEPNS0_15OpusDecoderTypeEiiPvm");
+    const uint64_t r = call(c, init_fn, 3 + n_init, a);
+    if (r) {
+        std::free(reinterpret_cast<void*>(d->work));
+        std::free(reinterpret_cast<void*>(d->soft));
+        delete d;
+        NXLOG_W(kTag, "Kirby %s Opus decoder 0x%llx: software init failed 0x%llx", multi ? "multi-stream" : "single",
+                static_cast<unsigned long long>(gd), static_cast<unsigned long long>(r));
+        return r;
+    }
+    { std::lock_guard lk(g_kar_mu); g_kar[gd] = d; }
+    static std::atomic<int> logged{0};
+    if (logged.fetch_add(1) < 4)
+        NXLOG_I(kTag, "Kirby %s Opus decoder 0x%llx -> software decoder (work 0x%zx)", multi ? "multi-stream" : "single",
+                static_cast<unsigned long long>(gd), ws);
+    return 0;
+}
+
+void kar_init(Ctx* c) {   // (decoder, rate, ch, work, size, flags)
+    uint64_t ia[2] = {c->x[1], c->x[2]}, wa[2] = {c->x[1], c->x[2]};
+    c->x[0] = kar_init_common(c, c->x[0], false, ia, 2, wa, 2);
+}
+void kar_ms_init(Ctx* c) {   // (decoder, rate, ch, total, stereo, mapping, work, size, flags)
+    uint64_t ia[5] = {c->x[1], c->x[2], c->x[3], c->x[4], c->x[5]}, wa[4] = {c->x[1], c->x[2], c->x[3], c->x[4]};
+    c->x[0] = kar_init_common(c, c->x[0], true, ia, 5, wa, 4);
+}
+void kar_fini(Ctx* c) {
+    KarDec* d = nullptr;
+    { std::lock_guard lk(g_kar_mu); auto it = g_kar.find(c->x[0]); if (it != g_kar.end()) { d = it->second; g_kar.erase(it); } }
+    if (d) {
+        uint64_t a[1] = {d->soft};
+        call(c, sym(d->multi ? "_ZN2nn5codec30FinalizeOpusMultiStreamDecoderEPNS0_26OpusMultiStreamDecoderTypeE"
+                             : "_ZN2nn5codec19FinalizeOpusDecoderEPNS0_15OpusDecoderTypeE"), 1, a);
+        std::free(reinterpret_cast<void*>(d->soft));
+        std::free(reinterpret_cast<void*>(d->work));
+        delete d;
+    }
+    c->x[0] = 0;
+}
+void kar_forward(Ctx* c, const char* single, const char* multi, int nargs) {   // the software function with the soft state as x0
+    KarDec* d = kar_of(c->x[0]);
+    if (!d) { c->x[0] = 0; return; }
+    const char* name = d->multi ? multi : single;
+    if (!name || !*name) { c->x[0] = 0; return; }
+    uint64_t a[8] = {};
+    a[0] = d->soft;
+    for (int i = 1; i < nargs; ++i) a[i] = c->x[i];
+    c->x[0] = call(c, sym(name), nargs, a);
+}
+void kar_decode(Ctx* c) {   // (decoder, size_t* consumed, int* samples, short* pcm, size_t pcm_size, const void* in, size_t in_size)
+    kar_forward(c, "_ZN2nn5codec21DecodeOpusInterleavedEPNS0_15OpusDecoderTypeEPmPiPsmPKvm",
+                "_ZN2nn5codec32DecodeOpusMultiStreamInterleavedEPNS0_26OpusMultiStreamDecoderTypeEPmPiPsmPKvm", 7);
+}
+void kar_reset(Ctx* c) {
+    kar_forward(c, "_ZN2nn5codec16ResetOpusDecoderEPNS0_15OpusDecoderTypeE", "_ZN2nn5codec27ResetOpusMultiStreamDecoderEPNS0_26OpusMultiStreamDecoderTypeE", 1);
+}
+void kar_rate(Ctx* c) {
+    kar_forward(c, "_ZN2nn5codec24GetOpusDecoderSampleRateEPKNS0_15OpusDecoderTypeE",
+                "_ZN2nn5codec35GetOpusMultiStreamDecoderSampleRateEPKNS0_26OpusMultiStreamDecoderTypeE", 1);
+}
+void kar_ch(Ctx* c) {
+    kar_forward(c, "_ZN2nn5codec26GetOpusDecoderChannelCountEPKNS0_15OpusDecoderTypeE",
+                "_ZN2nn5codec37GetOpusMultiStreamDecoderChannelCountEPKNS0_26OpusMultiStreamDecoderTypeE", 1);
+}
+void kar_total(Ctx* c) {
+    kar_forward(c, "", "_ZN2nn5codec41GetOpusMultiStreamDecoderTotalStreamCountEPKNS0_26OpusMultiStreamDecoderTypeE", 1);
+}
+void kar_stereo(Ctx* c) {
+    kar_forward(c, "", "_ZN2nn5codec42GetOpusMultiStreamDecoderStereoStreamCountEPKNS0_26OpusMultiStreamDecoderTypeE", 1);
+}
+}  // namespace
+
+// Called from xc2_boot.cpp for --game kar.
+extern "C" void kar_opus_install() {
+    force("_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEiii", kar_work_size);
+    force("_ZN2nn5codec29InitializeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeEiiPvmi", kar_init);
+    force("_ZN2nn5codec27FinalizeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeE", kar_fini);
+    force("_ZN2nn5codec24ResetHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeE", kar_reset);
+    force("_ZN2nn5codec32GetHardwareOpusDecoderSampleRateEPKNS0_23HardwareOpusDecoderTypeE", kar_rate);
+    force("_ZN2nn5codec34GetHardwareOpusDecoderChannelCountEPKNS0_23HardwareOpusDecoderTypeE", kar_ch);
+    force("_ZN2nn5codec33DecodeOpusInterleavedWithHardwareEPNS0_23HardwareOpusDecoderTypeEPmPiPsmPKvm", kar_decode);
+    force("_ZN2nn5codec47GetHardwareOpusMultiStreamDecoderWorkBufferSizeEiiiii", kar_work_size);
+    force("_ZN2nn5codec40InitializeHardwareOpusMultiStreamDecoderEPNS0_34HardwareOpusMultiStreamDecoderTypeEiiiiPKhPvmi", kar_ms_init);
+    force("_ZN2nn5codec38FinalizeHardwareOpusMultiStreamDecoderEPNS0_34HardwareOpusMultiStreamDecoderTypeE", kar_fini);
+    force("_ZN2nn5codec35ResetHardwareOpusMultiStreamDecoderEPNS0_34HardwareOpusMultiStreamDecoderTypeE", kar_reset);
+    force("_ZN2nn5codec43GetHardwareOpusMultiStreamDecoderSampleRateEPKNS0_34HardwareOpusMultiStreamDecoderTypeE", kar_rate);
+    force("_ZN2nn5codec45GetHardwareOpusMultiStreamDecoderChannelCountEPKNS0_34HardwareOpusMultiStreamDecoderTypeE", kar_ch);
+    force("_ZN2nn5codec49GetHardwareOpusMultiStreamDecoderTotalStreamCountEPKNS0_34HardwareOpusMultiStreamDecoderTypeE", kar_total);
+    force("_ZN2nn5codec50GetHardwareOpusMultiStreamDecoderStereoStreamCountEPKNS0_34HardwareOpusMultiStreamDecoderTypeE", kar_stereo);
+    force("_ZN2nn5codec44DecodeOpusMultiStreamInterleavedWithHardwareEPNS0_34HardwareOpusMultiStreamDecoderTypeEPmPiPsmPKvm", kar_decode);
+    NXLOG_W(kTag, "Kirby: hardware Opus (synchronous + multi-stream) answered by the SDK's software decoders");
+}

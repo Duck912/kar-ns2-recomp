@@ -247,7 +247,8 @@ static const nxrt::game::Info& xc2_game_info() {
 
 extern "C" {
 void xc2_opus301_install();    // x2_opus301.cpp: hardware Opus -> the sdk's software OpusDecoder (HANDOVER 90)
-void xc2_audio301_install();   // x2_audio301.cpp: nn::audio OutputStream -> the runtime's audio sink (HANDOVER 90)
+void xc2_audio301_install();
+void kar_opus_install();      // x2_opus301.cpp: hardware Opus -> the SDK software decoders (Kirby)   // x2_audio301.cpp: nn::audio OutputStream -> the runtime's audio sink (HANDOVER 90)
 #ifndef XC2_RT_DLL
 // The lifted modules live in the player's exe, not in this DLL: see xc2_modules.h.
 extern const NxModule nxmod_main, nxmod_sdk, nxmod_subsdk0, nxmod_rtld;
@@ -3536,6 +3537,7 @@ int main(int argc, char **argv) {
     }  // !game_kar
     // XC2_301_OPUS=1: the hardware Opus decoder replaced by the SDK's own software one (x2_opus301.cpp, HANDOVER 90).
     if (!game_kar && std::getenv("XC2_301_OPUS")) xc2_opus301_install();
+    if (game_kar) kar_opus_install();
     if (!game_kar && std::getenv("XC2_301_AUDIO")) xc2_audio301_install();
     // The game reaches NVN only through `nvnBootstrapLoader` (an sdk export): force it to the host NVN shell.
     nxrt::module_override_symbol("nvnBootstrapLoader");
