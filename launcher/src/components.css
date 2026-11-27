@@ -239,7 +239,7 @@ progress::-webkit-progress-value { background: var(--color-accent); }
   align-items: center;
   justify-content: center;
   padding: var(--space-5);
-  background: rgba(12, 43, 64, 0.55);
+  background: rgba(32, 27, 66, 0.45);
 }
 .modal-card {
   width: 100%;

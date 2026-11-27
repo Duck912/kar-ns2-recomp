@@ -257,6 +257,10 @@ extern const uint32_t nxmod_main_abi, nxmod_sdk_abi, nxmod_subsdk0_abi, nxmod_rt
 // (4 modules) keeps building from the same source.
 extern const NxModule nxmod_subsdk1, nxmod_subsdk2, nxmod_subsdk3;
 extern const uint32_t nxmod_subsdk1_abi, nxmod_subsdk2_abi, nxmod_subsdk3_abi;
+#elif defined(KAR_MODULES_5)
+// Kirby Air Riders (update 1.3.3): main, sdk, subsdk0, subsdk1, rtld (docs/KAR-LIFT-CHECK.md).
+extern const NxModule nxmod_subsdk1;
+extern const uint32_t nxmod_subsdk1_abi;
 #endif
 #endif  // XC2_RT_DLL
 }
@@ -270,6 +274,14 @@ constexpr uint64_t kMainBase = 0x7100000000ull;
 // Module bases, filled from the table the exe hands over. File scope because the hook callbacks below are plain
 // function pointers and cannot capture anything.
 static uint64_t g_main_base = 0, g_sdk_base = 0, g_rtld_base = 0;
+// Kirby Air Riders (--game kar): its sdk/rtld are other builds than Xenoblade's, so the loader fix-ups sit elsewhere. sdk
+// offsets from the sdk's .dynsym (ThreadManagerImplByHorizon ctor, VammManager::AllocateAddressRegion/InitializeIfEnabled)
+// and the ctor's own adrp/ldr of the boot parameter pointer; rtld 0x16b0 is the same code as XC2's rtld 0x1470.
+static bool g_game_kar = false;
+struct LoaderFixups { uint64_t tm_ctor, bootparam_slot, vamm_alloc, vamm_init, rtld_helper; };
+static constexpr LoaderFixups kXc2Fixups{0x170030, 0xe75408, 0x16dcc0, 0x16daa0, 0x1470};
+static constexpr LoaderFixups kKarFixups{0x1502a4, 0xde1c48, 0x14e0a0, 0x14de9c, 0x16b0};
+static const LoaderFixups& fixups() { return g_game_kar ? kKarFixups : kXc2Fixups; }
 
 // The module table: the exe owns it (it links the lifted libraries) and the DLL is handed it, so a small range
 // wrapper lets the loop below read the same in both builds.
@@ -298,6 +310,14 @@ const ModEntry kModules[] = {
     {"subsdk1", &nxmod_subsdk1, &nxmod_subsdk1_abi},
     {"subsdk2", &nxmod_subsdk2, &nxmod_subsdk2_abi},
     {"subsdk3", &nxmod_subsdk3, &nxmod_subsdk3_abi},
+    {"sdk", &nxmod_sdk, &nxmod_sdk_abi},
+};
+#elif defined(KAR_MODULES_5)
+const ModEntry kModules[] = {
+    {"rtld", &nxmod_rtld, &nxmod_rtld_abi},
+    {"main", &nxmod_main, &nxmod_main_abi},
+    {"subsdk0", &nxmod_subsdk0, &nxmod_subsdk0_abi},
+    {"subsdk1", &nxmod_subsdk1, &nxmod_subsdk1_abi},
     {"sdk", &nxmod_sdk, &nxmod_sdk_abi},
 };
 #else
@@ -2701,6 +2721,15 @@ int main(int argc, char **argv) {
         if (!std::strcmp(argv[i], "--game") && i + 1 < argc && !std::strcmp(argv[i + 1], "xcde")) game_xcde = true;
     if (const char* g = std::getenv("XC2_GAME"); g && !std::strcmp(g, "xcde")) game_xcde = true;
     if (game_xcde) g_window_title = "Xenoblade Chronicles: Definitive Edition (Switch 2 Edition)";
+    // --game kar (or XC2_GAME=kar): Kirby Air Riders, a Switch 2 program with its own sdk/subsdk/rtld builds. None of the
+    // Xenoblade hooks apply; the three loader fix-ups (thread manager boot parameter, VAMM init, rtld helper) are armed at
+    // Kirby's own addresses below (docs/KAR-BOOT.md).
+    bool game_kar = false;
+    for (int i = 1; i < argc; i++)
+        if (!std::strcmp(argv[i], "--game") && i + 1 < argc && !std::strcmp(argv[i + 1], "kar")) game_kar = true;
+    if (const char* g = std::getenv("XC2_GAME"); g && !std::strcmp(g, "kar")) game_kar = true;
+    if (game_kar) { game_xcde = false; g_window_title = "Kirby Air Riders"; }
+    g_game_kar = game_kar;
     if (nvn_n2den && (headless || !nxrt::nvn::n2den::available()))
         die(headless ? "--nvn n2den needs a window" : "this build has no n2den NVN-HLE (configure the runtime with NXRT_N2DEN_DIST)");
     std::unique_ptr<nxrt::gfx::Device> gfx_device;
@@ -2950,7 +2979,18 @@ int main(int argc, char **argv) {
     nxrt::config_set("boot", "link", link.c_str());
     // The guest rtld relocates the images itself; when we skip it (host link + direct entry) the host's relocation must stay.
     nxrt::config_set("boot", "guest_relinks", (link == "host" && entry_mode == "rtld" && !addr_override) ? "1" : "0");
-    nxrt::config_set("process", "program_id", game_xcde ? "0x0100FF500E34A000" : "0x0100E95004038000");
+    nxrt::config_set("process", "program_id", game_kar ? "0x040077201BE50000" : game_xcde ? "0x0100FF500E34A000" : "0x0100E95004038000");
+    if (game_kar) {
+        // Kirby's title facts. Save sizes are not known yet (they come from the program's control.nacp, not extracted
+        // yet): the runtime's defaults apply until then. An ini or env [title] key still wins.
+        auto title_default = [](const char* key, const char* value) {
+            if (!nxrt::config_has("title", key)) nxrt::config_set("title", key, value);
+        };
+        title_default("name", "Kirby Air Riders");
+        title_default("display_version", "1.3.3");
+        title_default("save_owner_id", "0x040077201BE50000");
+        nxrt::services::profile_reload();
+    }
     if (game_xcde) {
         // The registered game module is XC2's, and with it its title facts. XC:DE's own, from its Switch 2 program's
         // control.nacp: display version 2.0.0, account save 0xC14000 + journal 0xC14000, no device save, owner
@@ -2970,15 +3010,15 @@ int main(int argc, char **argv) {
     // The "Switch 2 Edition" runs the Switch 1 graphics stack (NVN 3.5.0, Maxwell shaders), so its GPU memory
     // keeps Tegra X1 GOB order: with the Switch 2 order every block-linear texture is scrambled (the 16^3 colour
     // LUT came out green and turned the whole scene cyan - HANDOVER section 15).
-    nxrt::config_set("nvn", "gob_switch1", "1");
+    if (!game_kar) nxrt::config_set("nvn", "gob_switch1", "1");   // Kirby is a Switch 2 program: Switch 2 GOB order
     // Pacing. The game steps its logic 30 times a second but presents as fast as the host runs (48.9 fps here), so an animated layer
     // (the cloud sea) is sampled at 30 Hz and shown at 48.9 Hz: the cadence never divides, and the eye reads that as judder. The
     // console paces such a title by its present interval; XC2 never asks for one, so [nvn] present_interval_hz supplies the rate and
     // the frame limiter (above) holds it. NXRT_NVN_PRESENT_INTERVAL_HZ=0 turns pacing off, =60 asks for 60.
-    if (!nxrt::config_has("nvn", "present_interval_hz")) nxrt::config_set("nvn", "present_interval_hz", "30");
+    if (!nxrt::config_has("nvn", "present_interval_hz")) nxrt::config_set("nvn", "present_interval_hz", game_kar ? "60" : "30");
     nxrt::config_set("system", "language", "AmericanEnglish");   // Monolith dev_setting refuses the zh-Hans the host reports
     // The game's own languages (an older launch.env listed American English, which crashes the Event Theater); env wins over config_set.
-    _putenv_s("NXRT_TITLE_SUPPORTED_LANGUAGES", "Japanese,BritishEnglish,French,German,Italian,Spanish,Chinese,Taiwanese,Korean,SimplifiedChinese,TraditionalChinese");
+    if (!game_kar) _putenv_s("NXRT_TITLE_SUPPORTED_LANGUAGES", "Japanese,BritishEnglish,French,German,Italian,Spanish,Chinese,Taiwanese,Korean,SimplifiedChinese,TraditionalChinese");
     nxrt::config_set("system", "region", "USA");
     // F11 (see LiveInput) traces the next frame; with this default the trace also writes every sampled texture's prepared
     // bytes next to the render target dumps (texdump_f11\t<id>.bin/.txt/.raw), so a hands-on bug report carries its own
@@ -3027,7 +3067,7 @@ int main(int argc, char **argv) {
         ::GetClientRect(static_cast<HWND>(nd.native_window), &rc);
         nd.width = static_cast<uint32_t>(rc.right - rc.left);
         nd.height = static_cast<uint32_t>(rc.bottom - rc.top);
-        nd.program_id = game_xcde ? 0x0400FF500E34A001ull : 0x0400E95004038001ull;
+        nd.program_id = game_kar ? 0x040077201BE50000ull : game_xcde ? 0x0400FF500E34A001ull : 0x0400E95004038001ull;
         nd.sdk_image = reinterpret_cast<const uint8_t*>(g_sdk_base);
         nd.sdk_image_size = static_cast<size_t>(sdk_image_size);
         std::string err;
@@ -3037,7 +3077,9 @@ int main(int argc, char **argv) {
 
     // Model-spawn probe (XC2_MODEL_PROBE=1): "did the engine ever create this model?", logged with its arguments. Works
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
-    if (game_xcde) {
+    if (game_kar) {
+        NXLOG_I("boot", "game: Kirby Air Riders - no Xenoblade main hooks or function replacements");
+    } else if (game_xcde) {
         NXLOG_I("boot", "game: XC:DE S2E - XC2's main hooks and function replacements are not armed");
     } else {
     if (std::getenv("XC2_MODEL_PROBE")) arm_model_probe(main_base);
@@ -3075,7 +3117,7 @@ int main(int argc, char **argv) {
     // (`entryhook 7100000658` ...) and main re-lifted; until then every counter stays 0.
     // Addresses are main-relative (tools/analysis/symat.py resolves them from .dynsym; the old
     // work/symresolve.py is archived under work/_archive/tools-20261112/ and needs lz4).
-    if (std::getenv("XC2_TRACE_LAUNCHER")) {
+    if (!game_kar && std::getenv("XC2_TRACE_LAUNCHER")) {
         struct Site { const char* name; uint64_t off; unsigned* n; };
         static Site sites[] = {
             {"FW::update", 0x658, new unsigned(0)},          {"Scn::createMdl", 0x7409ac, new unsigned(0)},
@@ -3309,6 +3351,8 @@ int main(int argc, char **argv) {
     }
 
     // Debug: log the arguments of Monolith's allocator (the site is compiled in by --sites build\sites-main.txt).
+    // Xenoblade sdk/main offsets: never for Kirby (other builds; a hook there would write into unrelated memory).
+    if (!game_kar) {
     nxrt::hook_add_entry(g_sdk_base + 0x8f514, [](Ctx* c, uint64_t, void*) -> int {
         std::fprintf(stderr, "heap impl: SetHeapSize(out=0x%llx size=0x%llx)\n", (unsigned long long)c->x[1], (unsigned long long)c->x[2]);
         return 0;
@@ -3321,6 +3365,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "boot: boot-parameter hook wrote g_OsBootParamter[0] = 0x%x\\n", g_main_handle);
         return 0;
     });
+    }  // !game_kar
     // XC2_301_BOOTPARAM=1 (HANDOVER 89): the retail 3.0.1 sdk keeps the main thread's handle in a boot parameter block. Its
     // thread manager ctor (sdk+0x170030, an entry site in build\sites-sdk.txt) reads *(*(sdk+0xe75408)) as that handle, and the
     // block's first word is 0 on our loader path, so every handle comparison degenerates: GetThreadPriority(0)/GetThreadId(0)
@@ -3328,9 +3373,9 @@ int main(int argc, char **argv) {
     // nn::os::detail::InternalCriticalSectionImplByHorizon::IsLockedByCurrentThread() says "locked by me" and
     // nn::diag::detail::AbortImpl runs (measured: the abort predicate resolves through import slot 0xe7cba0). Writing the handle
     // main_thread_adopt gave the main thread into the block before the ctor reads it makes both correct.
-    if (std::getenv("XC2_301_BOOTPARAM")) {
-        nxrt::hook_add_entry(g_sdk_base + 0x170030, [](Ctx*, uint64_t, void*) -> int {
-            const uint64_t pptr = g_sdk_base + 0xe75408;
+    if (game_kar || std::getenv("XC2_301_BOOTPARAM")) {
+        nxrt::hook_add_entry(g_sdk_base + fixups().tm_ctor, [](Ctx*, uint64_t, void*) -> int {
+            const uint64_t pptr = g_sdk_base + fixups().bootparam_slot;
             uint64_t block = 0;
             if (nxrt::mem::is_mapped(pptr, 8))
                 std::memcpy(&block, reinterpret_cast<const void*>(static_cast<uintptr_t>(pptr)), 8);
@@ -3343,7 +3388,7 @@ int main(int argc, char **argv) {
             }
             return 0;
         }, nullptr);
-        NXLOG_W("boot", "3.0.1 boot parameter hook armed at sdk+0x170030 (XC2_301_BOOTPARAM)");
+        NXLOG_W("boot", "boot parameter hook armed at sdk+0x%llx", static_cast<unsigned long long>(fixups().tm_ctor));
     }
     // XC2_301_VAMM=1 (HANDOVER 90): the retail sdk's virtual address memory manager is enabled (GetInfo(16)
     // SystemResourceSize is non-zero), but nothing in this ExeFS calls nn::os::detail::VammManager::InitializeIfEnabled: it is
@@ -3351,8 +3396,8 @@ int main(int argc, char **argv) {
     // address-space allocator at manager+0x40 == null and the game ends up memsetting the null region it got back (host AV).
     // Call the initializer once, right before the first AllocateAddressRegion, with the manager that call was handed - what
     // nn::os::Initialize does on the console. The whole register context is put back afterwards.
-    if (std::getenv("XC2_301_VAMM")) {
-        nxrt::hook_add_entry(g_sdk_base + 0x16dcc0, [](Ctx* c, uint64_t, void*) -> int {
+    if (game_kar || std::getenv("XC2_301_VAMM")) {
+        nxrt::hook_add_entry(g_sdk_base + fixups().vamm_alloc, [](Ctx* c, uint64_t, void*) -> int {
             const uint64_t mgr = c->x[0];
             uint64_t inited = 0;
             if (nxrt::mem::is_mapped(mgr + 0x40, 8))
@@ -3368,7 +3413,7 @@ int main(int argc, char **argv) {
                 static std::atomic<int> n{0};
                 const Ctx saved = *c;
                 c->x[0] = mgr;
-                nxrt::dispatch_call(c, g_sdk_base + 0x16daa0);
+                nxrt::dispatch_call(c, g_sdk_base + fixups().vamm_init);
                 *c = saved;
                 uint64_t after = 0;
                 if (nxrt::mem::is_mapped(mgr + 0x40, 8))
@@ -3380,14 +3425,17 @@ int main(int argc, char **argv) {
             }
             return 0;
         }, nullptr);
-        NXLOG_W("boot", "VAMM init hook armed at sdk+0x16dcc0 (XC2_301_VAMM)");
+        NXLOG_W("boot", "VAMM init hook armed at sdk+0x%llx", static_cast<unsigned long long>(fixups().vamm_alloc));
     }
     // rtld 0x1470: flag-setting helper (writes 1 at rtld+0x3000, returns to its caller). Handled in the host.
-    nxrt::hook_add_entry(g_rtld_base + 0x1470, [](Ctx*, uint64_t, void*) -> int {
+    // Kirby: the same code at rtld 0x16b0; the flag word at rtld+0x3000 is assumed to match (unverified, docs/KAR-BOOT.md).
+    nxrt::hook_add_entry(g_rtld_base + fixups().rtld_helper, [](Ctx*, uint64_t, void*) -> int {
         *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(g_rtld_base + 0x3000)) = 1;
         std::fprintf(stderr, "rtld: flag helper -> [rtld+0x3000] = 1\n");
         return 1;
-    });    nxrt::hook_add_entry(main_base + 0x77ef28, [](Ctx* c, uint64_t, void*) -> int {
+    });
+    if (!game_kar) {
+    nxrt::hook_add_entry(main_base + 0x77ef28, [](Ctx* c, uint64_t, void*) -> int {
         std::fprintf(stderr, "MM: initialize(this=0x%llx)\n", (unsigned long long)c->x[0]); return 0; });
     nxrt::hook_add_entry(main_base + 0x77f770, [](Ctx* c, uint64_t, void*) -> int {
         std::fprintf(stderr, "MM: create(name=0x%llx)\n", (unsigned long long)c->x[0]); return 0; });
@@ -3407,9 +3455,10 @@ int main(int argc, char **argv) {
                      (unsigned long long)c->x[3], (unsigned long long)c->x[4], (unsigned long long)c->x[30]);
         return 0;
     });
+    }  // !game_kar
     // XC2_301_OPUS=1: the hardware Opus decoder replaced by the SDK's own software one (x2_opus301.cpp, HANDOVER 90).
-    if (std::getenv("XC2_301_OPUS")) xc2_opus301_install();
-    if (std::getenv("XC2_301_AUDIO")) xc2_audio301_install();
+    if (!game_kar && std::getenv("XC2_301_OPUS")) xc2_opus301_install();
+    if (!game_kar && std::getenv("XC2_301_AUDIO")) xc2_audio301_install();
     // The game reaches NVN only through `nvnBootstrapLoader` (an sdk export): force it to the host NVN shell.
     nxrt::module_override_symbol("nvnBootstrapLoader");
     if (const uint64_t def = nxrt::nxmodule_find_export("nvnBootstrapLoader"))

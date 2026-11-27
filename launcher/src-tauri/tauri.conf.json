@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "xcde-launcher",
+  "productName": "kar-launcher",
   "version": "0.1.0",
-  "identifier": "io.github.duck912.xcde-ns2-recomp",
+  "identifier": "io.github.duck912.kar-ns2-recomp",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "XC:DE NS2 recomp launcher",
+        "title": "Kirby Air Riders recomp launcher",
         "width": 980,
         "height": 660,
         "minWidth": 860,

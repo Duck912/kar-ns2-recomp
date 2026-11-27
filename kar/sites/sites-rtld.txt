@@ -1,0 +1,5 @@
+# Kirby Air Riders hook sites for rtld (update 1.3.3, rtld build 184B92F6...). ASCII only.
+#
+# rtld+0x16b0: the same code XC2's rtld has at 0x1470 (handled in the host by xc2_boot.cpp).
+
+entryhook 77000016b0

@@ -10,36 +10,36 @@
  */
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
-  /* surfaces: the icon's midnight indigo, layered the way Galaxia's menu layers its panels */
-  --color-bg: #0d1020;
-  --color-surface: #161a33;
-  --color-surface-raised: #1e2344;
-  --color-surface-sunken: #0a0c19;
-  --color-border: #2a3060;
-  --color-border-strong: #3b4380;
+  /* surfaces: eggshell, wheat and tan from the Kirby palette, lightest on top */
+  --color-bg: #f0ead6;
+  --color-surface: #f8f3e4;
+  --color-surface-raised: #fffbf0;
+  --color-surface-sunken: #e8ddc2;
+  --color-border: #d2b48c;
+  --color-border-strong: #a88b66;
 
-  /* text: Galaxia's warm cream on indigo */
-  --color-text: #f3eee2;
-  --color-text-dim: #b8b2c6;
-  --color-text-faint: #7d7a94;
+  /* text: the icon's midnight indigo on cream */
+  --color-text: #201b42;
+  --color-text-dim: #5a5070;
+  --color-text-faint: #7e7488;
 
-  /* brand and state: Monado red (the icon), ice-blue inlays for focus and progress */
-  --color-accent: #cd302b;
-  --color-accent-strong: #e8433d;
-  --color-on-accent: #fff6f4;
-  --color-ok: #4fbf9a;
-  --color-warn: #e0a443;
-  --color-danger: #ef5a52;
-  --color-focus: #9debff;
-  --color-glow: #318cac;
+  /* brand and state: rosy brown for actions, the star's gold for focus and progress */
+  --color-accent: #806062;
+  --color-accent-strong: #6b4f51;
+  --color-on-accent: #fff8ec;
+  --color-ok: #2e7a57;
+  --color-warn: #94600f;
+  --color-danger: #a63a33;
+  --color-focus: #8a5a00;
+  --color-glow: #e9c84a;
 
   /* background slot */
   --bg-image: none;
   --bg-size: cover;
   --bg-position: center;
-  --bg-overlay: rgba(13, 16, 32, 0.0);
+  --bg-overlay: rgba(240, 234, 214, 0.0);
 
   /* type */
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -71,8 +71,8 @@
   --icon-stroke: 2;
 
   /* depth and motion */
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.25);
-  --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 1px 2px rgba(80, 60, 40, 0.12), 0 8px 24px rgba(80, 60, 40, 0.10);
+  --shadow-pop: 0 12px 40px rgba(60, 40, 30, 0.22);
   --transition: 140ms ease;
 }
 

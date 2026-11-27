@@ -49,12 +49,12 @@ struct Config {
     lang: String,
     /// Build without NVIDIA Streamline (the game's DLSS then falls back to FSR 1): setup runs with --no-streamline.
     no_streamline: bool,
-    /// Where a picked .nup is unpacked: <unpack_dir>/xcde-nup. Empty: beside the game (<game folder>/nup_dump in a package).
+    /// Where a picked .nup is unpacked: <unpack_dir>/kar-nup. Empty: beside the game (<game folder>/nup_dump in a package).
     unpack_dir: String,
 }
 
-/// The app id launchers before 0.1.1 shared with upstream xc2-ns2-recomp; their settings are carried over once.
-const OLD_CONFIG_ID: &str = "io.github.weile10000.xc2-ns2-recomp";
+/// No older app id to carry settings over from (the Kirby launcher starts fresh; the Xenoblade launchers keep theirs).
+const OLD_CONFIG_ID: &str = "io.github.duck912.kar-ns2-recomp.none";
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
@@ -221,12 +221,12 @@ fn import_saves(app: AppHandle, path: String) -> Result<String, String> {
 }
 
 /// The folder the game reads its saves from: <run folder>\save in a package (play.rs: NXRT_FS_SAVE_DIR), the profile's
-/// work\save-xcde in a checkout (config/profiles/xcde.ini, run by tools/run/play-xcde.cmd).
+/// work\save-kar in a checkout (config/profiles/xcde.ini, run by tools/run/play-kar.cmd).
 fn save_dir_of(cfg: &Config, repo: &Path) -> PathBuf {
     if package_tools().is_some() {
         game_dir_of(cfg, repo).join("save")
     } else {
-        repo.join("work").join("save-xcde")
+        repo.join("work").join("save-kar")
     }
 }
 
@@ -306,7 +306,7 @@ fn clean_context(app: &AppHandle) -> Result<(PathBuf, PathBuf, Option<PathBuf>, 
     let cfg = load_config(app);
     let repo = need_repo(&cfg)?;
     let game = game_dir_of(&cfg, &repo);
-    let build = package_tools().is_none().then(|| repo.join("xcde").join("build").join("200"));
+    let build = package_tools().is_none().then(|| repo.join("kar").join("build").join("133"));
     let mut links = vec![game.join("romfs"), game.join("dlc"), game.join("exefs")];
     if let Some(b) = &build {
         links.push(b.join("game").join("romfs"));
@@ -337,10 +337,10 @@ fn clean_run(app: AppHandle, ids: Vec<String>) -> Result<u64, String> {
 }
 
 /// Where a picked .nup is unpacked. Always a folder of its own (an unpack of another .nup clears it first), so a chosen
-/// folder gets an xcde-nup subfolder rather than being used as it is.
+/// folder gets an kar-nup subfolder rather than being used as it is.
 fn unpack_dir_of(cfg: &Config, repo: &Path) -> PathBuf {
     if !cfg.unpack_dir.trim().is_empty() {
-        PathBuf::from(cfg.unpack_dir.trim()).join("xcde-nup")
+        PathBuf::from(cfg.unpack_dir.trim()).join("kar-nup")
     } else if package_tools().is_some() {
         game_dir_of(cfg, repo).join("nup_dump")
     } else {
@@ -370,10 +370,10 @@ fn free_bytes(_: &Path) -> Option<u64> {
     None
 }
 
-/// What the build writes into the game folder (lifted code, objects, the exe, Streamline, logs): measured 1.4 GB, with room.
-const GAME_NEED: u64 = 3 << 30;
-/// An unpacked XC:DE S2E .nup: program 0's RomFS (13.6 GiB) and the add-on (20 GiB), with room.
-const UNPACK_NEED: u64 = 40 << 30;
+/// What the build writes into the game folder: the lift alone is 4.4 GB for Kirby (main 4.2 GB), objects come on top. Estimate.
+const GAME_NEED: u64 = 16 << 30;
+/// An unpacked Kirby Air Riders .nup (base + update 1.3.3 measured 41.8 GB), with room.
+const UNPACK_NEED: u64 = 50 << 30;
 
 #[derive(Serialize)]
 struct FolderInfo {
@@ -407,10 +407,10 @@ struct Folders {
     built: bool,
 }
 
-/// The page to open on (XCDE_LAUNCHER_PAGE), for screenshots; empty: home.
+/// The page to open on (KAR_LAUNCHER_PAGE), for screenshots; empty: home.
 #[tauri::command]
 fn start_page() -> String {
-    std::env::var("XCDE_LAUNCHER_PAGE").unwrap_or_default()
+    std::env::var("KAR_LAUNCHER_PAGE").unwrap_or_default()
 }
 
 #[tauri::command]
@@ -419,7 +419,7 @@ fn get_folders(app: AppHandle) -> Result<Folders, String> {
     let repo = need_repo(&cfg)?;
     let game = game_dir_of(&cfg, &repo);
     let unpack = unpack_dir_of(&cfg, &repo);
-    let exe = if package_tools().is_some() { game.join("xcde.exe") } else { setup::exe_path(&repo) };
+    let exe = if package_tools().is_some() { game.join("kar.exe") } else { setup::exe_path(&repo) };
     Ok(Folders {
         game: FolderInfo { path: dump::fwd(&game), is_default: cfg.game_dir.trim().is_empty(), free: free_bytes(&game), need: if exe.is_file() { 0 } else { GAME_NEED } },
         unpack: FolderInfo {
@@ -445,7 +445,7 @@ fn set_folder(app: AppHandle, which: String, path: String) -> Result<Folders, St
             return Err("Choose a full folder path.".into());
         }
         if which == "game" && pb.parent().is_none() {
-            return Err("Choose a folder, not the root of a drive (for example D:/Games/XCDE).".into());
+            return Err("Choose a folder, not the root of a drive (for example D:/Games/KirbyAirRiders).".into());
         }
     }
     match which.as_str() {
@@ -482,7 +482,7 @@ fn get_overview(app: AppHandle) -> Overview {
     let cfg = load_config(&app);
     match repo_of(&cfg) {
         Some(repo) => {
-            let exe = if package_tools().is_some() { game_dir_of(&cfg, &repo).join("xcde.exe") } else { setup::exe_path(&repo) };
+            let exe = if package_tools().is_some() { game_dir_of(&cfg, &repo).join("kar.exe") } else { setup::exe_path(&repo) };
             Overview {
                 repo_dir: dump::fwd(&repo),
                 repo_ok: true,
@@ -644,7 +644,7 @@ fn upscaler_files(app: AppHandle, fsr_dir: String, dlss_dir: String) -> Result<U
     let cfg = load_config(&app);
     let repo = need_repo(&cfg)?;
     let game = game_dir_of(&cfg, &repo);
-    let exe = if package_tools().is_some() { game.join("xcde.exe") } else { setup::exe_path(&repo) };
+    let exe = if package_tools().is_some() { game.join("kar.exe") } else { setup::exe_path(&repo) };
     let mut fsr = upscaler_dirs(&fsr_dir, "fsr3", &game, &exe);
     for d in upscaler_dirs(&fsr_dir, "fsr", &game, &exe) {
         if !fsr.contains(&d) {
@@ -714,7 +714,7 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
     }
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
-    let exe = if package_tools().is_some() { p.game_dir.join("xcde.exe") } else { setup::exe_path(&p.repo) };
+    let exe = if package_tools().is_some() { p.game_dir.join("kar.exe") } else { setup::exe_path(&p.repo) };
     if !exe.is_file() {
         check_space(&p.game_dir, GAME_NEED, "building the game")?;
     }
@@ -1009,7 +1009,7 @@ fn game_run_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let cfg = load_config(app);
     let repo = need_repo(&cfg)?;
     let game = game_dir_of(&cfg, &repo);
-    let exe = if package_tools().is_some() { game.join("xcde.exe") } else { setup::exe_path(&repo) };
+    let exe = if package_tools().is_some() { game.join("kar.exe") } else { setup::exe_path(&repo) };
     Ok(exe.parent().map(|d| d.to_path_buf()).unwrap_or(game))
 }
 
@@ -1129,7 +1129,7 @@ fn cancel_fsr_download(state: State<'_, Arc<fsr::Shared>>) {
 fn restart_launcher(app: AppHandle) -> Result<(), String> {
     let exe = match std::env::var_os("APPIMAGE") {
         Some(a) if !cfg!(windows) => PathBuf::from(a),
-        _ => exe_dir().join(if cfg!(windows) { "xcde-launcher.exe" } else { "xcde-launcher" }),
+        _ => exe_dir().join(if cfg!(windows) { "kar-launcher.exe" } else { "kar-launcher" }),
     };
     let mut c = std::process::Command::new(&exe);
     setup::host_env(&mut c); // not this AppImage's environment: its mount goes away when this launcher exits

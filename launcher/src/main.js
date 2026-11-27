@@ -136,7 +136,7 @@ async function boot() {
   await listen('setup-log', (ev) => logHandler && logHandler(ev.payload));
   let cfg = {};
   try { cfg = await api('get_config'); } catch (e) { toast(errText(e), 'error'); }
-  // XCDE_LAUNCHER_PAGE (screenshots, docs): open on files | options | build | saves | clean | settings | mods | about. Chosen
+  // KAR_LAUNCHER_PAGE (screenshots, docs): open on files | options | build | saves | clean | settings | mods | about. Chosen
   // before the language loads, whose callback draws `current`, so home never draws over it.
   const start = await api('start_page').catch(() => '');
   if (['files', 'options', 'build'].includes(start)) home.start(start);

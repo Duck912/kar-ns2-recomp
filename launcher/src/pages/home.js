@@ -121,7 +121,7 @@ async function renderFiles(el, ctx, cfg, status) {
          ${folderRow('game', folders.game, t('wiz.folders.game'), t('wiz.folders.gameHint'))}
          ${folderRow('unpack', folders.unpack, t('wiz.folders.unpack'), t('wiz.folders.unpackHint'))}`
       : '';
-    const ok = Boolean(chosen && report.dlc?.length) && missing.length === 0 && !busy;   // XC:DE needs its add-on
+    const ok = Boolean(chosen) && missing.length === 0 && !busy;   // Kirby needs no add-on (the update is checked by main's build id)
     el.innerHTML = `<div class="wiz">
       <h1>${esc(t('wiz.files.title'))}</h1>
       <p class="lead">${esc(t('wiz.files.lead'))}</p>

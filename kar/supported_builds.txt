@@ -1,0 +1,2 @@
+# The builds of the Switch 2 program's main this recomp supports (the launcher's dump check): <build id> <version>
+9EDE03836568BCD34434DFC29BC61E0451DBBE3E 1.3.3
