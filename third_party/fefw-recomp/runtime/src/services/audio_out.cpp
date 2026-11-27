@@ -557,6 +557,10 @@ private:
 uint32_t cmd_append(Stream& s, ipc::Request& req) {
     Desc d;
     if (!read_desc(req.in_buf(0), d)) return kResOperationFailed;
+    // Kirby Air Riders' SDK (20.5) leaves a guest pointer in the +0x20 "data offset" word (seen 0x20605...): with it taken as an
+    // offset every buffer failed the range check and played as silence (~20 a second: the stuttering audio). An offset that
+    // cannot be one (past the capacity) means the data starts at the buffer.
+    if (d.offset > d.capacity) d.offset = 0;
     return s.append(req.arg<uint64_t>(0), d);
 }
 
