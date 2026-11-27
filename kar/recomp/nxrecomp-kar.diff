@@ -80,3 +80,37 @@
  
      # host function names to treat as noreturn-like terminators (none by default)
      noreturn_imports = ()
+--- a/nxrecomp/jumptables.py	2026-11-09 03:11:52.000000000 -0500
++++ b/nxrecomp/jumptables.py	2026-11-27 14:50:50.055902300 -0500
+@@ -168,22 +168,28 @@
+             out.append(t)
+         return out, misses
+ 
++    # The backward search above is linear, not along the control flow: it may find a definition of the table register on another
++    # path (Kirby Air Riders main+0x5823c64: `mov x24, x28` from a sibling block named table 0xc1e, the path taken uses the adrp'd
++    # 0xc38, and the switch lacked the case it jumped to). So the guess is joined by every table any constant definition of the
++    # register in the function names, when all of that table's entries land in the function. A spare case is harmless.
++    found = set()
+     table = _const(f, a_ld, base_reg)
+     if table is not None and lo <= table < hi:
+         out, _ = entries(table)
+-        return sorted(set(out)) if out else None
++        found.update(out)
++        if count is None:
++            return sorted(found) if found else None
+     if count is None:
+         return None
+     candidates, a = [], f.start
+     while a < f.end:
+         mn, op = f.insns.get(a, ('', ''))
+         ops2 = _ops(op)
+-        if mn in ('adrp', 'adr', 'add') and ops2 and _regno(ops2[0]) == base_reg:
++        if mn in ('adrp', 'adr', 'add', 'mov') and ops2 and _regno(ops2[0]) == base_reg:
+             c = _const(f, a + 4, base_reg)
+             if c is not None and lo <= c < hi and c not in candidates:
+                 candidates.append(c)
+         a += 4
+-    found = set()
+     for c in candidates:
+         out, misses = entries(c)
+         if out and misses == 0:

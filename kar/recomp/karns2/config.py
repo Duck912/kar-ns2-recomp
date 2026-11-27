@@ -26,6 +26,7 @@ class Config(GameConfig):
         'subsdk0': '11A5672EEABF787E8E510902825606D41714645E',
         'subsdk1': '3CD75F1EA17D5E590B8F4326A521849F2DD2BC45',
         'rtld': '184B92F6E9DA4716D3110A8B6295A067197855DE',
+        'effectscript': '2A34A3B968B2B46DB3B69295FA4E272AC529CC63',
     }
     modules = [
         ModuleSpec('main', 0x7100000000, 'main'),
@@ -33,6 +34,9 @@ class Config(GameConfig):
         ModuleSpec('subsdk0', 0x7600000000, 'subsdk0'),
         ModuleSpec('rtld', 0x7700000000, 'rtld'),      # the runtime's loader does rtld's job; lifted for completeness
         ModuleSpec('subsdk1', 0x7640000000, 'subsdk1'),
+        # romfs Bin/Module/EffectScript.nro, loaded by the game through nn::ro at run time: wrapped as an NSO by
+        # tools/analysis/nro2nso.py, lifted at a fixed base, pre-mapped at boot; ldr:ro answers its map request with that base.
+        ModuleSpec('effectscript', 0x7680000000, 'effectscript'),
     ]
     overrides = {}
     # rtld 0x0: the process entry. rtld 0x16b0: the same mid-function entry XC2's rtld has at 0x1470 (identical code

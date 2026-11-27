@@ -85,7 +85,11 @@ KThread* current_thread() { return t_self; }
 thread_local ::Ctx* t_active_ctx = nullptr;
 ::Ctx* current_ctx() { return t_active_ctx ? t_active_ctx : (t_self ? &t_self->ctx : nullptr); }
 ::Ctx* thread_ctx() { return t_self ? &t_self->ctx : nullptr; }
-void set_active_ctx(::Ctx* c) { t_active_ctx = c; }
+void set_active_ctx(::Ctx* c) {
+    t_active_ctx = c;
+    // Crash reports and the watchdog read the registry's context: show the running fiber's registers, not the idle thread's.
+    diag_set_thread_ctx(c ? c : (t_self ? &t_self->ctx : nullptr));
+}
 
 uint32_t thread_create(const ThreadParams& p) {
     auto t = std::make_shared<KThread>();

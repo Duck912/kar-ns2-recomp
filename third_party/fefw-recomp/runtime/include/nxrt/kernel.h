@@ -137,7 +137,11 @@ void main_thread_release();                                // the adopted main t
 KThread* current_thread();                                 // nullptr on a host thread that is not a guest thread
 ::Ctx* current_ctx();                                      // the running context: a fiber's own (set_active_ctx), else current_thread()->ctx, or nullptr
 ::Ctx* thread_ctx();                                       // current_thread()->ctx even while a fiber runs (its TPIDR/TPIDRRO are the thread's)
-void set_active_ctx(::Ctx* c);                             // fiber_hle: the running fiber's own context; nullptr = the thread's
+void set_active_ctx(::Ctx* c);
+// ldr:ro (nxrt/ro.h): a pre-mapped NRO is handed to the game as freshly mapped memory: drop the PermissionLocked records rtld
+// left on the range at start up and give it the permission the kernel's NRO mapping has (QueryMemory / SetMemoryPermission see
+// a new mapping; nn::ro::detail::FindModuleHeader wants text R-X, rodata R, data RW). perm: 1 R, 3 RW, 5 RX.
+void reset_module_memory(uint64_t addr, uint64_t size, uint32_t perm);                             // fiber_hle: the running fiber's own context; nullptr = the thread's
 std::vector<std::shared_ptr<KThread>> threads();           // every thread ever created and not yet destroyed
 bool thread_join(uint32_t handle, uint32_t timeout_ms);    // host-side wait for the thread to finish (tests, shutdown)
 void kernel_reset();                                       // tests: join/forget threads, clear handles, sync state (no thread may run guest code)

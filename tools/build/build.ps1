@@ -94,7 +94,7 @@ if ($Clean) { Remove-Item -Recurse -Force (Join-Path $build 'obj'), (Join-Path $
 $mods = $Modules | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 # Guest load addresses. main is the console's fixed 0x7100000000; the other modules are placed by the runtime in the
 # SDK region (nxrt/memory.h: kSdkBase..kHeapBase) and the FEFW fork puts them at these addresses (recomp/games/fefw).
-$bases = @{ 'main' = '0x7100000000'; 'sdk' = '0x7500000000'; 'subsdk0' = '0x7600000000'; 'subsdk1' = '0x7640000000'; 'subsdk2' = '0x7680000000'; 'subsdk3' = '0x76C0000000'; 'rtld' = '0x7700000000' }
+$bases = @{ 'main' = '0x7100000000'; 'sdk' = '0x7500000000'; 'subsdk0' = '0x7600000000'; 'subsdk1' = '0x7640000000'; 'subsdk2' = '0x7680000000'; 'subsdk3' = '0x76C0000000'; 'rtld' = '0x7700000000'; 'effectscript' = '0x7680000000' }
 $env:PYTHONPATH = $nx
 $sw = [Diagnostics.Stopwatch]::StartNew()
 

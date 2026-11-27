@@ -59,7 +59,7 @@ if ($N2denDist) {
     # The bundle's own Windows dependencies (sockets and TLS of its HTTP client, signature checks of Streamline).
     $n2denLibs = @($bundle, 'ws2_32.lib', 'crypt32.lib', 'wintrust.lib', 'bcrypt.lib', 'iphlpapi.lib', 'mswsock.lib', 'secur32.lib', 'shlwapi.lib', 'dbghelp.lib', 'ntdll.lib')
 }
-foreach ($m in 'subsdk1', 'subsdk2', 'subsdk3') { $p = Join-Path $libdir ($m + '.lib'); if (Test-Path $p) { $extraLibs += $p } }
+foreach ($m in 'subsdk1', 'subsdk2', 'subsdk3', 'effectscript') { $p = Join-Path $libdir ($m + '.lib'); if (Test-Path $p) { $extraLibs += $p } }
 # libvpx (BSD-3): the host VP9/VP8 decoders sit in nxrt.lib (runtime/src/media/video_codec.cpp), so linking the runtime
 # needs the library even though nothing in this exe mentions vpx - without it the link stops at nine vpx_codec_* symbols.
 # A runtime configured without libvpx (NXRT_HAVE_LIBVPX=0, see runtime/cmake/media_deps.cmake) references none of them,

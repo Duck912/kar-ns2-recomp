@@ -1,0 +1,7 @@
+# Kirby Air Riders hook sites for main (update 1.3.3). ASCII only.
+#
+# Job-system diagnostics (xc2_boot.cpp, KAR_JOB_TRACE=1): where the job queue reads a waiting job's counter pointer, and where
+# a job's wait condition is set.
+
+midhook 7100e8e3d4   # job pop: x19 = job, x11 = *(job+0xa8) (address of the waiter's counter pointer)
+midhook 7100e8f298   # job wait set: x19 = current job, x24 = address of the counter pointer (a slot on the waiter's stack)

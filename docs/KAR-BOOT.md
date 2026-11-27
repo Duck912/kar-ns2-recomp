@@ -5,7 +5,7 @@ lifted modules with NVN-HLE from fork f950ea0 (Kirby fixes in). Not run yet: it 
 
 First compile lessons: main+0x600000..0x630000 has no FDEs or sized symbols, so ~730 discovered functions each lifted
 to the next listed start (tens of thousands of instructions each; 4 shards of 0.5-0.8 GB, one needed >16 GB of RAM).
-Fixed by `cut_unsized_at_entries` in the karns2 profile (lifter change kar/recomp/nxrecomp-cut-unsized.diff, applied by
+Fixed by `cut_unsized_at_entries` in the karns2 profile (lifter change kar/recomp/nxrecomp-kar.diff, applied by
 kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB -> 1.5 GB of C++, largest shard 7.9 MB.
 
 ## Pieces in this repo

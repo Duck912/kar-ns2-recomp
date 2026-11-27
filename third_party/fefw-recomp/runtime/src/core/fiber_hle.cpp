@@ -18,6 +18,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <mutex>
 #include <unordered_map>
@@ -28,6 +29,7 @@ namespace {
 using FiberStart = void* (*)(void*);
 
 struct HostFiber {
+    uint64_t magic = 0x46494245524e5852ull;   // "RXNREBIF": a HostFiber (fiber_of identifies the caller by its context)
     void* win = nullptr;      // the Windows fiber
     uint64_t guest = 0;       // the guest FiberType* this fiber answers to
     uint64_t fn = 0;          // guest entry (InitializeFiber's function pointer)
@@ -47,14 +49,44 @@ thread_local HostFiber* t_root = nullptr;              // the thread's original 
 
 VOID CALLBACK fiber_entry(void* param);
 
+// The fiber a guest call runs on, from the context it was handed: a fiber runs on its own HostFiber::own, the thread's root on the
+// thread's context. Unlike a thread_local "current fiber", this cannot go stale when fibers move between threads (a worker's root
+// once asked to switch to a fiber the thread_local still named as running, and the switch became a silent no-op).
+HostFiber* fiber_of(Ctx* c) {
+    if (c && c != kernel::thread_ctx()) {
+        auto* f = reinterpret_cast<HostFiber*>(reinterpret_cast<char*>(c) - offsetof(HostFiber, own));
+        if (f->magic == 0x46494245524e5852ull) return f;
+    }
+    return nullptr;
+}
+
 HostFiber* create_host_fiber(HostFiber* self) {
     self->win = ::CreateFiber(0, fiber_entry, self);
     return self;
 }
 
+// The guest-visible fiber bookkeeping the SDK keeps (read off sdk nn::os::InitializeFiber / SwitchToFiber / GetCurrentFiber,
+// SDK 20.5, Kirby Air Riders 1.3.3): ThreadType (TLS +0x1f8) +0x70 = current FiberType (0 while the thread runs on its own
+// context), +0x78 = the thread's own "root" fiber (SwitchToFiber(nullptr) target); FiberType +0x20 = state byte (1 ready,
+// 2 running; SwitchToFiber aborts unless the target is 1), +0x28 entry, +0x30 arg, +0x38/+0x40 stack, +0x48 size. Games read
+// these inline (GetCurrentFiber is a three-instruction load), so the host replacement must keep them as the SDK does.
+uint64_t guest_thread_type(const Ctx* c) {
+    if (!c || !c->tpidrro || !mem::is_mapped(c->tpidrro + 0x1f8, 8)) return 0;
+    const uint64_t tt = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(c->tpidrro + 0x1f8));
+    return (tt && mem::is_mapped(tt + 0x70, 16)) ? tt : 0;
+}
+uint64_t rd_guest64(uint64_t a) { return *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(a)); }
+void wr_guest64(uint64_t a, uint64_t v) { *reinterpret_cast<volatile uint64_t*>(static_cast<uintptr_t>(a)) = v; }
+void set_fiber_state(uint64_t fiber, uint8_t s) {
+    if (fiber && (fiber >> 48) == 0 && mem::is_mapped(fiber + 0x20, 1))
+        *reinterpret_cast<volatile uint8_t*>(static_cast<uintptr_t>(fiber + 0x20)) = s;
+}
+
 // The thread's current fiber. The first fiber operation of a guest thread converts the host thread into a fiber and
 // gives it a guest FiberType* of its own (the game gets it from GetCurrentFiber and switches back to it).
 HostFiber* current_or_convert(Ctx* c) {
+    if (HostFiber* f = fiber_of(c)) return f;            // a fiber: its own record
+    if (t_root) return t_root;                           // the thread's root context
     if (t_current) return t_current;
     auto* f = new HostFiber();
     f->win = ::ConvertThreadToFiber(nullptr);
@@ -116,6 +148,12 @@ VOID CALLBACK fiber_entry(void* param) {
         }
         if (tgt && tgt->win) {
             tgt->caller = back;
+            if (const uint64_t tt = guest_thread_type(c)) {
+                set_fiber_state(f->guest, 1);
+                set_fiber_state(tgt->guest, 2);
+                wr_guest64(tt + 0x70, tgt->guest);
+            }
+            t_current = tgt;
             ::SwitchToFiber(tgt->win);
         }
     }
@@ -135,6 +173,14 @@ void hle_initialize_fiber(Ctx* c) {
     f->ctx.x[30] = 0;
     f->ctx.ex_addr = ~0ull;
     create_host_fiber(f);
+    if (guest && mem::is_mapped(guest, 0x50)) {      // the FiberType fields nn::os::InitializeFiber writes
+        wr_guest64(guest + 0x48, size);
+        wr_guest64(guest + 0x28, fn);
+        wr_guest64(guest + 0x30, arg);
+        *reinterpret_cast<volatile uint16_t*>(static_cast<uintptr_t>(guest + 0x20)) = 1;   // ready
+        wr_guest64(guest + 0x38, stack);
+        wr_guest64(guest + 0x40, stack);
+    }
     {
         std::lock_guard<std::mutex> lk(g_lock);
         g_by_guest[guest] = f;
@@ -176,8 +222,30 @@ void hle_switch_to_fiber(Ctx* c) {
         return;
     }
     cur->ctx = *c;
-    if (tgt == cur) { c->x[0] = 0; return; }
+    if (tgt == cur) {
+        // The SDK aborts here (the target must be ready, state 1): a switch to the running fiber is a caller bug or a sign that
+        // our bookkeeping and the game's disagree. Say so instead of silently returning as if the fiber had been resumed.
+        static std::atomic<int> n{0};
+        if (n.fetch_add(1) < 16)
+            NXLOG_W("fiber", "SwitchToFiber(0x%llx) to the running fiber (thread %lu, lr 0x%llx): the SDK would abort", (unsigned long long)tgt->guest,
+                    GetCurrentThreadId(), (unsigned long long)c->x[30]);
+        c->x[0] = 0;
+        return;
+    }
     tgt->caller = cur;
+    // The SDK's bookkeeping, in its order: the fiber we leave becomes ready (1), the target running (2), and ThreadType+0x70
+    // names the target. Leaving the thread's own context records it as the root (+0x78), the SwitchToFiber(nullptr) target.
+    const uint64_t tt = guest_thread_type(c);
+    if (tt) {
+        uint64_t from = rd_guest64(tt + 0x70);
+        if (!from) {
+            from = cur->guest;
+            wr_guest64(tt + 0x78, cur->guest);
+        }
+        set_fiber_state(from, 1);
+        set_fiber_state(tgt->guest, 2);
+        wr_guest64(tt + 0x70, tgt->guest);
+    }
     NXLOG_D("fiber", "switch 0x%llx -> 0x%llx", (unsigned long long)cur->guest, (unsigned long long)tgt->guest);
     // t_current must follow the switch: GetCurrentFiber reads it, and the game skips a switch whose target is the fiber it
     // thinks it is on. Leaving it on the fiber we switched to made every later switch a no-op (the build microthread
@@ -193,6 +261,11 @@ void hle_switch_to_fiber(Ctx* c) {
         if (c == base) {
             *c = cur->ctx;
             kernel::set_active_ctx(nullptr);
+            // Back on the thread's own context: the SDK clears ThreadType+0x70/+0x78 (GetCurrentFiber answers 0 again).
+            if (const uint64_t tt2 = guest_thread_type(c)) {
+                wr_guest64(tt2 + 0x70, 0);
+                wr_guest64(tt2 + 0x78, 0);
+            }
         } else {
             kernel::set_active_ctx(c);
             if (base) {
@@ -206,8 +279,10 @@ void hle_switch_to_fiber(Ctx* c) {
 
 // nn::os::GetCurrentFiber()
 void hle_get_current_fiber(Ctx* c) {
-    HostFiber* cur = current_or_convert(c);
-    c->x[0] = cur ? cur->guest : 0;
+    // As the SDK: ThreadType+0x70 (0 on the thread's own context). Without a ThreadType, the host's view.
+    const uint64_t tt = guest_thread_type(c);
+    HostFiber* cur = tt ? nullptr : current_or_convert(c);
+    c->x[0] = tt ? rd_guest64(tt + 0x70) : (cur ? cur->guest : 0);
     if (std::getenv("NXRT_FIBER_TRACE")) {
         static std::atomic<unsigned> n{0};
         const unsigned k = ++n;

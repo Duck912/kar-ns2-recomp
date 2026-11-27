@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
@@ -15,6 +16,7 @@
 #include "nxrt/extras.h"
 #include "nxrt/game.h"
 #include "nxrt/log.h"
+#include "nxrt/memory.h"
 #include "nxrt/module.h"
 #include "nxrt/services_api.h"
 #include "nxrt/movie_vdec.h"
@@ -105,6 +107,20 @@ void nv_get_graphics_memory_info(::Ctx* c) {
 // objects (static, so they are valid guest addresses) and nn::Result 0.
 alignas(16) uint8_t g_display[0x100], g_layer[0x100], g_native_window[0x100];
 void vi_ok(::Ctx* c) { c->x[0] = 0; }
+// nn::ro::detail::Puts: nn::ro's own diagnostics ("[ro] warning: unresolved symbol = '...'"), printed piecewise; into our log.
+void ro_puts(::Ctx* c) {
+    static thread_local std::string line;
+    const uint64_t s = c->x[0];
+    if (s && mem::is_mapped(s, 1)) {
+        for (uint64_t p = s; mem::is_mapped(p, 1); ++p) {
+            const char ch = *reinterpret_cast<const char*>(static_cast<uintptr_t>(p));
+            if (!ch) break;
+            if (ch == '\n') { NXLOG_W("ro", "%s", line.c_str()); line.clear(); }
+            else if (line.size() < 512) line.push_back(ch);
+        }
+    }
+    c->x[0] = 0;
+}
 void vi_open_default_display(::Ctx* c) {
     if (c->x[0]) *reinterpret_cast<uint64_t*>(c->x[0]) = reinterpret_cast<uint64_t>(g_display);
     NXLOG_I("switch2", "nn::vi::OpenDefaultDisplay -> host display");
@@ -201,6 +217,15 @@ void install_switch2_hle() {
         {"_ZN2nv18InitializeGraphicsEv", initialize_graphics},
         {"_ZN2nv26InitializeGraphicsDevtoolsEPvm", initialize_graphics},
         {"_ZN2nv21GetGraphicsMemoryInfoEPNS_10MemoryInfoE", nv_get_graphics_memory_info},
+        // nn::gs graphics-frame management (Kirby Air Riders, SDK 20.5): they talk to the graphics system session that the skipped
+        // GPU boot never opened (null session: SetGraphicsFrameLengthMode locked its null mutex). NVN-HLE owns the GPU: succeed.
+        {"_ZN2nn2ro6detail4PutsEPKc", ro_puts},
+        {"_ZN2nn2oe30SetGraphicsTargetFrameRateAutoEv", vi_ok},   // tail-calls gs::sdk::SetGraphicsFrameLengthMode (Kirby imports this one)
+        {"_ZN2nn2gs3sdk26SetGraphicsFrameLengthModeENS1_23GraphicsFrameLengthModeE", vi_ok},
+        {"_ZN2nn2gs3sdk27SetGraphicsFrameRestartModeENS1_24GraphicsFrameRestartModeE", vi_ok},
+        {"_ZN2nn2gs3sdk32SetGraphicsFrameGpuTimesliceModeENS1_29GraphicsFrameGpuTimesliceModeE", vi_ok},
+        {"_ZN2nn2gs3sdk27BootGraphicsFrameManagementEv", vi_ok},
+        {"_ZN2nn2gs3sdk26BootNativeMemoryManagementENS_3gsv19MemoryBlockModeBitsE", vi_ok},
         // nn::codec::video (hardware video decode) opens its IPC session through nn::gsv::GetUserSession(), the GraphicsSupervisor of the
         // skipped GPU boot, and locks a null session object. Mario Kart World only calls Initialize/Finalize (void) from its movie player.
         {"_ZN2nn5codec5video10InitializeEv", vi_ok},

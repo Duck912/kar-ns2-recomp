@@ -973,5 +973,15 @@ void svc_memory_reset_for_tests() {
     g_heap_cur = 0;
 }
 
-}  // namespace nxrt
+namespace kernel {
+void reset_module_memory(uint64_t addr, uint64_t size, uint32_t perm) {
+    std::lock_guard lk(g_mu);
+    for (auto it = g_perm_locked.begin(); it != g_perm_locked.end();) {
+        if (it->first < addr + size && it->first + it->second > addr) it = g_perm_locked.erase(it);
+        else ++it;
+    }
+    mem::vm_set(addr, size, mem::vm_query(addr).state, perm);
+}
+}  // namespace kernel
 
+}  // namespace nxrt

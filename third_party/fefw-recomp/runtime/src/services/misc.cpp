@@ -28,6 +28,9 @@
 
 #include "nxrt/config.h"
 #include "nxrt/log.h"
+#include "nxrt/kernel.h"
+#include "nxrt/memory.h"
+#include "nxrt/ro.h"
 #include "nxrt/tt.h"
 #include "services_internal.h"
 
@@ -130,16 +133,63 @@ std::shared_ptr<Service> make_csrng() {
 }
 
 // ---- ldr:ro -----------------------------------------------------------------------------------------------------------------------
-// The title loads no NRO. RegisterProcessHandle (cmd 4) is what the SDK sends first (the "Initialize" of nn::ro); the module-loading
-// commands answer NotLoaded.
+// NROs in a static recompilation (nxrt/ro.h): the boot code lifts and pre-maps every NRO the game loads and records it by build id.
+// RegisterModuleInfo (the NRR: the hash list ldr:ro checks NROs against) is accepted; MapManualLoadModuleMemory(pid, nro_address,
+// nro_size, bss_address, bss_size) answers the pre-mapped base of the NRO whose build id (NRO header +0x40) the game's buffer
+// holds, and the game's own nn::ro code relocates and links it there. An NRO nobody pre-mapped is refused (NotLoaded) by name.
 std::shared_ptr<Service> make_ro() {
     return make_iface("IRoInterface", [](Service& s) {
-        s.add_cmd(0, "MapManualLoadModuleMemory", refuse(kRoNotLoaded, "ro", "MapManualLoadModuleMemory"));
-        s.add_cmd(1, "UnmapManualLoadModuleMemory", refuse(kRoNotLoaded, "ro", "UnmapManualLoadModuleMemory"));
-        s.add_cmd(2, "RegisterModuleInfo", refuse(kRoNotLoaded, "ro", "RegisterModuleInfo"));
-        s.add_cmd(3, "UnregisterModuleInfo", refuse(kRoNotLoaded, "ro", "UnregisterModuleInfo"));
+        s.add_cmd(0, "MapManualLoadModuleMemory", [](Request& req, Response& rsp) -> uint32_t {
+            const uint64_t nro = req.arg<uint64_t>(8), nro_size = req.arg<uint64_t>(16);
+            const uint64_t bss = req.arg<uint64_t>(24), bss_size = req.arg<uint64_t>(32);
+            uint8_t id[32] = {};
+            if (!nro || !mem::is_mapped(nro, 0x60) ||
+                std::memcmp(reinterpret_cast<const void*>(static_cast<uintptr_t>(nro + 0x10)), "NRO0", 4) != 0) {
+                NXLOG_W("ro", "MapManualLoadModuleMemory: no NRO at 0x%llx", static_cast<unsigned long long>(nro));
+                return kRoNotLoaded;
+            }
+            std::memcpy(id, reinterpret_cast<const void*>(static_cast<uintptr_t>(nro + 0x40)), 32);
+            uint64_t base = 0, size = 0, doff = 0, dsize = 0;
+            if (!ro::find_premapped(id, &base, &size, &doff, &dsize)) {
+                char hex[41] = {};
+                for (int i = 0; i < 20; ++i) std::snprintf(hex + 2 * i, 3, "%02X", id[i]);
+                NXLOG_E("ro", "MapManualLoadModuleMemory: NRO %s (0x%llx bytes) was not lifted and pre-mapped: refused", hex,
+                        static_cast<unsigned long long>(nro_size));
+                return kRoNotLoaded;
+            }
+            NXLOG_I("ro", "MapManualLoadModuleMemory: NRO 0x%llx (+0x%llx, bss 0x%llx+0x%llx) -> pre-mapped lifted module at 0x%llx",
+                    static_cast<unsigned long long>(nro), static_cast<unsigned long long>(nro_size), static_cast<unsigned long long>(bss),
+                    static_cast<unsigned long long>(bss_size), static_cast<unsigned long long>(base));
+            // On the console ldr:ro maps the game's own (pristine) NRO buffer. The pre-mapped image was found by the game's rtld at
+            // start up, relocated (dynamic-section pointers made absolute: nn::ro::ProtectRelro then added the base twice) and its
+            // RELRO protected. Put the buffer's bytes back over it, as the kernel's mapping would show them, and leave it writable
+            // for nn::ro's own relocation and ProtectRelro.
+            const uint64_t n = std::min(nro_size, size);
+            if (!mem::protect(base, size, mem::Prot::RW)) {
+                NXLOG_E("ro", "MapManualLoadModuleMemory: 0x%llx+0x%llx could not be made writable", static_cast<unsigned long long>(base),
+                        static_cast<unsigned long long>(size));
+                return kRoNotLoaded;
+            }
+            std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(base)), reinterpret_cast<const void*>(static_cast<uintptr_t>(nro)),
+                        static_cast<size_t>(n));
+            if (size > n) std::memset(reinterpret_cast<void*>(static_cast<uintptr_t>(base + n)), 0, static_cast<size_t>(size - n));
+            {   // the kernel's NRO mapping: text R-X, rodata R, data (+ bss) RW, from the NRO header (segments at 0x20/0x28/0x30)
+                const uint32_t* hdr = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(base + 0x20));
+                const uint64_t t_off = hdr[0], t_size = hdr[1], r_off = hdr[2], r_size = hdr[3], d_off = hdr[4];
+                kernel::reset_module_memory(base + t_off, t_size, 5);
+                kernel::reset_module_memory(base + r_off, r_size, 1);
+                kernel::reset_module_memory(base + d_off, size - d_off, 3);
+            }
+            (void)doff;
+            (void)dsize;
+            rsp.push<uint64_t>(base);
+            return 0;
+        });
+        s.add_cmd(1, "UnmapManualLoadModuleMemory", accept("ro", "UnmapManualLoadModuleMemory"));
+        s.add_cmd(2, "RegisterModuleInfo", accept("ro", "RegisterModuleInfo"));
+        s.add_cmd(3, "UnregisterModuleInfo", accept("ro", "UnregisterModuleInfo"));
         s.add_cmd(4, "RegisterProcessHandle", accept("ro", "RegisterProcessHandle"));
-        s.add_cmd(10, "RegisterModuleInfoWithUserProcessHandle", refuse(kRoNotLoaded, "ro", "RegisterModuleInfoWithUserProcessHandle"));
+        s.add_cmd(10, "RegisterModuleInfoWithUserProcessHandle", accept("ro", "RegisterModuleInfoWithUserProcessHandle"));
     });
 }
 
@@ -1153,3 +1203,36 @@ void misc_reset() {
 }
 
 }  // namespace nxrt::services
+
+// ---- nxrt::ro: pre-mapped NROs (nxrt/ro.h) ------------------------------------------------------------------------------------
+namespace nxrt::ro {
+namespace {
+struct Premapped { uint8_t id[32]; uint64_t base, size, data_off, data_size; };
+std::mutex g_ro_mu;
+std::vector<Premapped> g_ro;
+}  // namespace
+
+void register_premapped(const uint8_t build_id[32], uint64_t base, uint64_t size, uint64_t data_off, uint64_t data_size) {
+    std::lock_guard<std::mutex> lk(g_ro_mu);
+    Premapped p{};
+    std::memcpy(p.id, build_id, 32);
+    p.base = base;
+    p.size = size;
+    p.data_off = data_off;
+    p.data_size = data_size;
+    g_ro.push_back(p);
+}
+
+bool find_premapped(const uint8_t build_id[32], uint64_t* base, uint64_t* size, uint64_t* data_off, uint64_t* data_size) {
+    std::lock_guard<std::mutex> lk(g_ro_mu);
+    for (const Premapped& p : g_ro)
+        if (std::memcmp(p.id, build_id, 32) == 0) {
+            *base = p.base;
+            *size = p.size;
+            if (data_off) *data_off = p.data_off;
+            if (data_size) *data_size = p.data_size;
+            return true;
+        }
+    return false;
+}
+}  // namespace nxrt::ro

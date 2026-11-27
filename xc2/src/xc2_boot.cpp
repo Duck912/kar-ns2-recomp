@@ -33,6 +33,7 @@
 #include "nxrt/input.h"
 #include "nxrt/input_source.h"
 #include "nxrt/kernel.h"
+#include "nxrt/ro.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
@@ -257,10 +258,11 @@ extern const uint32_t nxmod_main_abi, nxmod_sdk_abi, nxmod_subsdk0_abi, nxmod_rt
 // (4 modules) keeps building from the same source.
 extern const NxModule nxmod_subsdk1, nxmod_subsdk2, nxmod_subsdk3;
 extern const uint32_t nxmod_subsdk1_abi, nxmod_subsdk2_abi, nxmod_subsdk3_abi;
-#elif defined(KAR_MODULES_5)
-// Kirby Air Riders (update 1.3.3): main, sdk, subsdk0, subsdk1, rtld (docs/KAR-LIFT-CHECK.md).
-extern const NxModule nxmod_subsdk1;
-extern const uint32_t nxmod_subsdk1_abi;
+#elif defined(KAR_MODULES)
+// Kirby Air Riders (update 1.3.3): main, sdk, subsdk0, subsdk1, rtld (docs/KAR-LIFT-CHECK.md), plus effectscript: romfs
+// Bin/Module/EffectScript.nro, which the game loads through nn::ro (lifted at 0x7680000000, pre-mapped here, nxrt/ro.h).
+extern const NxModule nxmod_subsdk1, nxmod_effectscript;
+extern const uint32_t nxmod_subsdk1_abi, nxmod_effectscript_abi;
 #endif
 #endif  // XC2_RT_DLL
 }
@@ -312,13 +314,14 @@ const ModEntry kModules[] = {
     {"subsdk3", &nxmod_subsdk3, &nxmod_subsdk3_abi},
     {"sdk", &nxmod_sdk, &nxmod_sdk_abi},
 };
-#elif defined(KAR_MODULES_5)
+#elif defined(KAR_MODULES)
 const ModEntry kModules[] = {
     {"rtld", &nxmod_rtld, &nxmod_rtld_abi},
     {"main", &nxmod_main, &nxmod_main_abi},
     {"subsdk0", &nxmod_subsdk0, &nxmod_subsdk0_abi},
     {"subsdk1", &nxmod_subsdk1, &nxmod_subsdk1_abi},
     {"sdk", &nxmod_sdk, &nxmod_sdk_abi},
+    {"effectscript", &nxmod_effectscript, &nxmod_effectscript_abi},
 };
 #else
 const ModEntry kModules[] = {
@@ -3048,6 +3051,18 @@ int main(int argc, char **argv) {
         if (!r.ok()) die("lifted module %s refused: %s", g.file, r.message.c_str());
         NXLOG_I("boot", "module %s at 0x%llx", g.file, static_cast<unsigned long long>(m->base()));
         if (!std::strcmp(g.file, "sdk")) sdk_image_size = m->size();
+        // An NRO lifted as a module (its NSO wrapper keeps the NRO's build id at 0x40): ldr:ro maps the game's NRO buffer here.
+        if (!std::strcmp(g.file, "effectscript")) {
+            uint8_t id[32] = {};
+            uint32_t dseg[3] = {};   // NSO data segment header: file offset, memory offset, size
+            if (FILE* f = std::fopen(path.c_str(), "rb")) {
+                const bool ok = std::fseek(f, 0x30, SEEK_SET) == 0 && std::fread(dseg, 4, 3, f) == 3 &&
+                                std::fseek(f, 0x40, SEEK_SET) == 0 && std::fread(id, 1, 32, f) == 32;
+                if (ok) nxrt::ro::register_premapped(id, m->base(), m->size(), dseg[1], dseg[2]);
+                std::fclose(f);
+            }
+            NXLOG_I("boot", "NRO module %s pre-mapped at 0x%llx for ldr:ro", g.file, static_cast<unsigned long long>(m->base()));
+        }
     }
 
     // In the DLL build the lifted modules come from the exe, so ask the table rather than naming nxmod_*.
@@ -3079,6 +3094,69 @@ int main(int argc, char **argv) {
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
     if (game_kar) {
         NXLOG_I("boot", "game: Kirby Air Riders - no Xenoblade main hooks or function replacements");
+        // Job-system trace (kar/sites/sites-main.txt): every wait-set goes into a ring; the queue's read of a waiter's counter
+        // pointer logs the job and its recorded wait-sets when the pointer or its target is null (the boot-5/9 crash).
+        struct WaitRec { uint64_t job, slot, val, t; uint32_t tid; };
+        static WaitRec s_ring[512];
+        static std::atomic<uint32_t> s_n{0};
+        static std::atomic<uint64_t> s_jobsys{0};
+        // Every 3 s: the job system's wait lists (jobsys + 0x58 + prio * 0x18 = begin/end of a vector of job pointers; per-prio
+        // spin locks at +0x28 + prio * 8; the switch lock at +0x20), each waiting job's condition and its counter's value now.
+        std::thread([] {
+            auto rd = [](uint64_t a, int n) -> uint64_t {
+                if (!a || !nxrt::mem::is_mapped(a, n)) return ~0ull;
+                return n == 8 ? *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(a)) : *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(a));
+            };
+            for (int round = 0; round < 30; ++round) {
+                Sleep(3000);
+                const uint64_t js = s_jobsys.load();
+                if (!js) continue;
+                NXLOG_I("kar", "job dump %d: jobsys 0x%llx switch lock %llx prio locks %llx %llx %llx", round, (unsigned long long)js,
+                        (unsigned long long)rd(js + 0x20, 8), (unsigned long long)rd(js + 0x28, 8), (unsigned long long)rd(js + 0x30, 8),
+                        (unsigned long long)rd(js + 0x38, 8));
+                for (int prio = 0; prio < 3; ++prio) {
+                    const uint64_t b = rd(js + 0x58 + prio * 0x18, 8), e = rd(js + 0x60 + prio * 0x18, 8);
+                    if (b == ~0ull || e == ~0ull || e < b || e - b > 8 * 256) continue;
+                    for (uint64_t p = b; p < e; p += 8) {
+                        const uint64_t job = rd(p, 8), slot = rd(job + 0xa8, 8), cptr = rd(slot, 8);
+                        NXLOG_I("kar", "  prio %d job 0x%llx type %u target %u add %d slot 0x%llx counter@0x%llx = %d", prio,
+                                (unsigned long long)job, (unsigned)rd(job + 0xc0, 4), (unsigned)rd(job + 0xb0, 4), (int)rd(job + 0xb4, 4),
+                                (unsigned long long)slot, (unsigned long long)cptr, (int)rd(cptr, 4));
+                    }
+                }
+            }
+        }).detach();
+        nxrt::hook_add_mid(main_base + 0xe8f298, [](Ctx* c, uint64_t, void*) -> int {
+            s_jobsys.store(c->x[20]);
+            const uint64_t slot = c->x[24];
+            const uint64_t val = (slot && nxrt::mem::is_mapped(slot, 8)) ? *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(slot)) : ~0ull;
+            const uint32_t i = s_n.fetch_add(1) & 511;
+            s_ring[i] = {c->x[19], slot, val, static_cast<uint64_t>(GetTickCount64()), GetCurrentThreadId()};
+            return 0;
+        });
+        nxrt::hook_add_mid(main_base + 0xe8e3d4, [](Ctx* c, uint64_t, void*) -> int {
+            const uint64_t job = c->x[19], slot = c->x[11];
+            const uint64_t val = (slot && nxrt::mem::is_mapped(slot, 8)) ? *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(slot)) : 0;
+            if (slot && val) return 0;
+            static std::atomic<int> shown{0};
+            if (shown.fetch_add(1) >= 4) return 0;
+            auto rd = [](uint64_t a, int n) -> uint64_t {
+                if (!nxrt::mem::is_mapped(a, n)) return ~0ull;
+                return n == 8 ? *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(a)) : *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(a));
+            };
+            NXLOG_E("kar", "job trace: job 0x%llx has counter slot 0x%llx -> 0x%llx (prio %d, b0 %u b4 %u c0 %u, tid %lu)",
+                    (unsigned long long)job, (unsigned long long)slot, (unsigned long long)val, (int)(int8_t)rd(job + 0x94, 4),
+                    (unsigned)rd(job + 0xb0, 4), (unsigned)rd(job + 0xb4, 4), (unsigned)rd(job + 0xc0, 4), GetCurrentThreadId());
+            const uint32_t n = s_n.load();
+            for (uint32_t k = 0; k < 512 && k < n; ++k) {
+                const WaitRec& r = s_ring[(n - 1 - k) & 511];
+                if (r.job == job)
+                    NXLOG_E("kar", "job trace:   wait-set %u ago: slot 0x%llx value then 0x%llx, now 0x%llx, tid %u, %llu ms ago", k,
+                            (unsigned long long)r.slot, (unsigned long long)r.val, (unsigned long long)rd(r.slot, 8), r.tid,
+                            (unsigned long long)(GetTickCount64() - r.t));
+            }
+            return 0;
+        });
     } else if (game_xcde) {
         NXLOG_I("boot", "game: XC:DE S2E - XC2's main hooks and function replacements are not armed");
     } else {
@@ -3469,6 +3547,23 @@ int main(int argc, char **argv) {
         if (!nxrt::module_link_all()) die("linking the modules failed (see the log)");
     } else {
         nxrt::module_protect_all();
+    }
+    // NRO modules (nxrt/ro.h): the game's own nn::ro relocates them after ldr:ro maps them, and protects their RELRO itself
+    // (nn::ro::ProtectRelro). The loader made that range read-only after linking: give the data segment back its write access.
+    if (game_kar) {
+        const std::string path = exefs + "\\effectscript";
+        uint32_t seg[3] = {};   // NSO data segment header: file offset, memory offset, size
+        if (FILE* f = std::fopen(path.c_str(), "rb")) {
+            if (std::fseek(f, 0x30, SEEK_SET) != 0 || std::fread(seg, 4, 3, f) != 3) seg[2] = 0;
+            std::fclose(f);
+        }
+        if (seg[2]) {
+            DWORD old = 0;
+            const uint64_t a0 = module_base("effectscript") + seg[1];
+            const BOOL ok = ::VirtualProtect(reinterpret_cast<void*>(static_cast<uintptr_t>(a0)), seg[2], PAGE_READWRITE, &old);
+            NXLOG_I("boot", "NRO effectscript: data 0x%llx+0x%x writable for nn::ro (%s)", static_cast<unsigned long long>(a0), seg[2],
+                    ok ? "ok" : "VirtualProtect failed");
+        }
     }
 
     // 4. the guest main thread (main.npdm: 1 MiB, priority 44, core 0)

@@ -32,7 +32,11 @@ import xcde_setup as xcde  # noqa: E402
 
 # ---- Kirby facts (docs/KAR-LIFT-CHECK.md) ---------------------------------------------------------------------------
 TITLE = "Kirby Air Riders (update 1.3.3)"
-MODULES = ["main", "sdk", "subsdk0", "subsdk1", "rtld"]
+MODULES = ["main", "sdk", "subsdk0", "subsdk1", "rtld"]          # the ExeFS
+# Modules the game loads at run time through nn::ro (romfs NROs): wrapped as NSOs (tools/analysis/nro2nso.py) into the lift's
+# ExeFS folder, lifted at a fixed base and pre-mapped at boot (xc2_boot.cpp, ldr:ro in services/misc.cpp).
+NROS = {"effectscript": "Bin/Module/EffectScript.nro"}
+LIFT_MODULES = MODULES + list(NROS)
 BUILD = Path("kar") / "build" / "133"
 EXEFS = Path("kar") / "game" / "kar133"
 BOOT = BUILD / "boot-n2den"
@@ -96,6 +100,14 @@ def step_ingest(r, repo, exefs_in, romfs_in, install):
         if bid != MAIN_BUILD_ID:
             return r.end_step("ingest", started, False,
                               "main is build %s, not update 1.3.3 (%s): the base game's main is not supported" % (bid, MAIN_BUILD_ID))
+    if romfs_in and not r.dry:
+        py = os.environ.get("XC2_PYTHON") or sys.executable
+        for name, rel in NROS.items():
+            src = Path(romfs_in) / rel
+            if not src.is_file():
+                return r.end_step("ingest", started, False, "the game data has no %s" % rel)
+            if not (exefs / name).is_file() and r.run([py, repo / "tools" / "analysis" / "nro2nso.py", src, exefs / name]) != 0:
+                return r.end_step("ingest", started, False, "%s could not be converted" % rel)
     if romfs_in:
         if base.junction(repo / BUILD / "game" / "romfs", romfs_in, r) != 0:
             return r.end_step("ingest", started, False, "could not link the RomFS into %s/game" % BUILD.as_posix())
@@ -111,27 +123,27 @@ def step_profile(r, repo):
     if not r.dry:
         dst.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src / "config.py", dst / "config.py")
-        # The lifter change the profile's cut_unsized_at_entries needs (kar/recomp/nxrecomp-cut-unsized.diff).
+        # The lifter change the profile's cut_unsized_at_entries needs (kar/recomp/nxrecomp-kar.diff).
         nx = repo / "third_party" / "nxrecomp" / "recomp"
         if "cut_unsized_at_entries" not in (nx / "nxrecomp" / "config.py").read_text(encoding="utf-8"):
             if r.run(["git", "apply", "--unsafe-paths", "--directory=" + str(nx.relative_to(repo)).replace("\\", "/"),
-                      str(src.parent / "nxrecomp-cut-unsized.diff")], cwd=repo) != 0:
-                return r.end_step("profile", started, False, "the lifter patch (nxrecomp-cut-unsized.diff) did not apply")
+                      str(src.parent / "nxrecomp-kar.diff")], cwd=repo) != 0:
+                return r.end_step("profile", started, False, "the lifter patch (nxrecomp-kar.diff) did not apply")
     return r.end_step("profile", started, True, "karns2 -> %s" % dst)
 
 
 def step_lift(r, repo, jobs=0):
     started = r.step("lift")
     lib = repo / BUILD / "lib"
-    if all((lib / ("%s.lib" % m)).is_file() for m in MODULES):
+    if all((lib / ("%s.lib" % m)).is_file() for m in LIFT_MODULES):
         return r.end_step("lift", started, True, "the lifted modules are already built")
     argv = base.pwsh(repo / "tools" / "build" / "build.ps1", "-Exefs", repo / EXEFS, "-Run:$false",
-                     "-Modules", ",".join(MODULES), "-SitesDir", repo / "kar" / "sites", "-Game", "karns2",
+                     "-Modules", ",".join(LIFT_MODULES), "-SitesDir", repo / "kar" / "sites", "-Game", "karns2",
                      "-LiftDir", repo / BUILD / "lift", "-ObjDir", repo / BUILD / "obj", "-LibDir", lib)
     if jobs:
         argv += ["-Jobs", str(jobs)]
     rc = r.run(argv, cwd=repo, on_line=base.build_progress(r, "lift"))
-    ok = all((lib / ("%s.lib" % m)).is_file() for m in MODULES)
+    ok = all((lib / ("%s.lib" % m)).is_file() for m in LIFT_MODULES)
     return r.end_step("lift", started, ok, "" if ok else "build.ps1 did not produce every module's .lib (rc %d)" % rc)
 
 
@@ -139,7 +151,7 @@ def step_link(r, repo):
     started = r.step("link")
     rc = r.run(base.pwsh(repo / "tools" / "build" / "build-boot.ps1", "-Exefs", repo / EXEFS,
                          "-OutDir", repo / BOOT, "-LibDir", repo / BUILD / "lib",
-                         "-MainLib", repo / BUILD / "lib" / "main.lib", "-Defines", "KAR_MODULES_5",
+                         "-MainLib", repo / BUILD / "lib" / "main.lib", "-Defines", "KAR_MODULES",
                          "-ExeName", EXE, "-IconFile", repo / "kar" / "kar.ico",
                          "-N2denDist", nvnhle_dist(repo)), cwd=repo, on_line=base.build_progress(r, "link"))
     ok = (repo / BOOT / EXE).is_file()
