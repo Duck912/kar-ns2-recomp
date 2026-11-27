@@ -16,7 +16,7 @@ Steps, each skipped when its result is already there (docs/KAR-BOOT.md):
     streamline  NVIDIA Streamline into the boot folder's user/streamline (DLSS; FSR 1 without it)
     done        launch.env (the start-up switches)
 
-Not yet: a .nup as input (Kirby's update RomFS is a patch over the base game's, which the runtime cannot apply yet),
+--nup: the update package alone holds the whole 1.3.3 data set (ExeFS + RomFS into --install). Not yet:
 and the release-package mode. Reuses xcde_setup.py / xc2_setup.py for the runner, the status file
 (<install>/setup/status.json, read by the launcher) and the shared steps. Nothing is written into the dump.
 """
@@ -38,6 +38,7 @@ EXEFS = Path("kar") / "game" / "kar133"
 BOOT = BUILD / "boot-n2den"
 EXE = "kar.exe"
 MAIN_BUILD_ID = "9EDE03836568BCD34434DFC29BC61E0451DBBE3E"
+UPDATE_PKG = "1"                         # the .nup's update package (kind 1, version 458752)
 
 # The shared helpers check base.MODULES (have_modules etc.): Kirby has five modules, not Xenoblade's seven.
 base.MODULES = MODULES
@@ -154,7 +155,7 @@ def main():
     ap.add_argument("--repo", required=True)
     ap.add_argument("--install", required=True)
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--nup", help="not supported yet (the update's RomFS is a patch over the base game's)")
+    g.add_argument("--nup", help="the dump as one .nup (base + update 1.3.3; only the update package is used)")
     g.add_argument("--exefs", help="the update 1.3.3 ExeFS folder")
     ap.add_argument("--romfs", help="the game data (a RomFS folder), optional for a build-only run")
     ap.add_argument("--dlc", help="unused (Kirby needs no add-on); accepted for the launcher")
@@ -168,9 +169,25 @@ def main():
     install = Path(a.install).resolve()
     r = base.Runner(install, a.dry_run)
     if a.nup:
-        r.log("a .nup is not supported yet: extract the update 1.3.3 ExeFS and pass --exefs")
-        r.write_status(state="error")
-        return 1
+        # The dump's update package (kind 1, version 458752 = 1.3.3) holds the whole 1.3.3 data set as plain files: every
+        # base-game file is in it too, the changed ones whole (measured 2026-11-27: 621 files, 21.28 GB). So its ExeFS and
+        # RomFS are all the game needs; nothing of the base package is used and no patch has to be applied.
+        py = os.environ.get("XC2_PYTHON") or sys.executable
+        extract = repo / "tools" / "analysis" / "nup_extract.py"
+        nup = Path(a.nup).resolve()
+        a.exefs = str(install / "exefs")
+        if not a.romfs:
+            a.romfs = str(install / "romfs")
+        if not base.have_modules(Path(a.exefs)) and r.run([py, extract, "--nup", nup, "--pkg", UPDATE_PKG, "--part", "exefs",
+                                                            "--out", a.exefs]) != 0:
+            r.log("the ExeFS could not be unpacked from %s" % nup)
+            r.write_status(state="error")
+            return 1
+        if not (Path(a.romfs) / "startup.dat").is_file() and r.run([py, extract, "--nup", nup, "--pkg", UPDATE_PKG,
+                                                                    "--part", "romfs", "--out", a.romfs]) != 0:
+            r.log("the RomFS could not be unpacked from %s" % nup)
+            r.write_status(state="error")
+            return 1
     if (repo / "tools" / "python" / "python.exe").is_file() and (repo / "runtime" / "xc2_rt.lib").is_file():
         r.log("the release-package mode is not written for Kirby yet")
         r.write_status(state="error")
