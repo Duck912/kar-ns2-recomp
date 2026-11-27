@@ -974,13 +974,13 @@ void svc_memory_reset_for_tests() {
 }
 
 namespace kernel {
-void reset_module_memory(uint64_t addr, uint64_t size, uint32_t perm) {
+void reset_module_memory(uint64_t addr, uint64_t size, uint32_t perm, uint32_t state) {
     std::lock_guard lk(g_mu);
     for (auto it = g_perm_locked.begin(); it != g_perm_locked.end();) {
         if (it->first < addr + size && it->first + it->second > addr) it = g_perm_locked.erase(it);
         else ++it;
     }
-    mem::vm_set(addr, size, mem::vm_query(addr).state, perm);
+    mem::vm_set(addr, size, state, perm);
 }
 }  // namespace kernel
 

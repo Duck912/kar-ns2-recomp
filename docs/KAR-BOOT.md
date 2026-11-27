@@ -64,3 +64,22 @@ kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB 
   or an SDK service answering 0). Log: work/logs/play-20261127-141602.log.
 - Release-package mode of kar_setup.py.
 - Services: which ones the game opens shows only in the first guarded boot.
+
+## Status 2026-11-27 15:45: runs, black picture
+
+`kar.exe` now runs past every start-up stop found so far and keeps running (40-45 s capped boots): game threads and job
+fibers run, NVN-HLE presents frames (2560x1440), audio output starts at ~5 s. The picture stays BLACK (user eye check).
+
+Fixed on the way (all in this repo):
+- Runtime fibers: own context per fiber, running thread's TLS, SDK bookkeeping (ThreadType+0x70/0x78, FiberType state),
+  caller identified by its context (a stale thread_local made a worker "switch to itself" and broke the job wait lists).
+- Shared fonts (DejaVu fallback), cache storage (auto-created, GetCacheStorageSize), nn::gs frame management,
+  nn::oe::SetGraphicsTargetFrameRateAuto, nn::chat Initialize/IsChatting answered on the host.
+- NRO: EffectScript.nro lifted as module `effectscript` (0x7680000000), hidden from rtld at boot, mapped by ldr:ro with
+  pristine bytes and kernel-style segment states/permissions; rtld's permission locks cleared.
+- Lifter (kar/recomp/nxrecomp-kar.diff): cut unsized entries; jump tables take every candidate table; functions found
+  through relocations and `adr` in FDE-less stretches.
+
+Next: why the picture is black. Check whether the game submits draws to NVN-HLE at all (or only the overlay is presented),
+what the game is waiting for (main joins a thread; guest-124 f_7102ecae20 is the busiest), and compare with the emulator
+build where the same NVN-HLE renders the title.

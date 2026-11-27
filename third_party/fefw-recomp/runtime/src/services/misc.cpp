@@ -176,9 +176,9 @@ std::shared_ptr<Service> make_ro() {
             {   // the kernel's NRO mapping: text R-X, rodata R, data (+ bss) RW, from the NRO header (segments at 0x20/0x28/0x30)
                 const uint32_t* hdr = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(base + 0x20));
                 const uint64_t t_off = hdr[0], t_size = hdr[1], r_off = hdr[2], r_size = hdr[3], d_off = hdr[4];
-                kernel::reset_module_memory(base + t_off, t_size, 5);
-                kernel::reset_module_memory(base + r_off, r_size, 1);
-                kernel::reset_module_memory(base + d_off, size - d_off, 3);
+                kernel::reset_module_memory(base + t_off, t_size, 5, mem::kMemCode);
+                kernel::reset_module_memory(base + r_off, r_size, 1, mem::kMemCode);
+                kernel::reset_module_memory(base + d_off, size - d_off, 3, mem::kMemCodeData);
             }
             (void)doff;
             (void)dsize;

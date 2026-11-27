@@ -743,6 +743,19 @@ uint32_t open_save(uint8_t space, const SaveAttr& a, bool read_only, std::shared
             create_save(c, static_cast<int64_t>(p.account_save_size), static_cast<int64_t>(p.account_save_journal), p.save_data_owner_id);
         }
     }
+    // Cache storage: the console creates it at launch from the control.nacp's cache storage size, and titles mount it straight away
+    // (Kirby Air Riders: nn::fs::MountCacheStorage at boot aborts on TargetNotFound). Created here on first open; the size is
+    // [title] cache_storage_size (default 256 MiB until the title's own value is known).
+    if (a.type == 5 && !save_exists(key)) {
+        const int64_t size = config_get_int("title", "cache_storage_size", 256ll << 20);
+        NXLOG_I("fs", "OpenSaveDataFileSystem %s: creating the cache storage (0x%llx bytes)", key.c_str(), static_cast<unsigned long long>(size));
+        SaveAttr k = a;
+        k.type = 5;
+        k.application_id = a.application_id;
+        std::memcpy(k.raw, &k.application_id, 8);
+        k.raw[32] = 5;
+        create_save(k, size, size, p.save_data_owner_id);
+    }
     if (!save_exists(key)) {
         NXLOG_I("fs", "OpenSaveDataFileSystem %s: no such save data", key.c_str());
         return fs::rc::kTargetNotFound;
@@ -827,7 +840,19 @@ std::shared_ptr<Service> make_fsp() {
         return 0;
     });
     s->add_cmd(33, "DeleteCacheStorage", [](Request&, Response&) -> uint32_t { return fs::rc::kTargetNotFound; });
-    s->add_cmd(34, "GetCacheStorageSize", [](Request&, Response&) -> uint32_t { return fs::rc::kTargetNotFound; });
+    // GetCacheStorageSize(u16 index) -> (i64 data size, i64 journal size): the cache storage created on first open (OpenSaveDataFileSystem).
+    s->add_cmd(34, "GetCacheStorageSize", [](Request& req, Response& rsp) -> uint32_t {
+        SaveAttr a{};
+        a.type = 5;
+        a.application_id = profile().program_id;   // the key of the title's own cache storage (save_key prefixes other ids)
+        a.index = req.arg<uint16_t>(0);
+        const std::string key = save_key(a);
+        if (!save_exists(key)) return fs::rc::kTargetNotFound;
+        const int64_t size = config_get_int("title", "cache_storage_size", 256ll << 20);
+        rsp.push<int64_t>(size);
+        rsp.push<int64_t>(size);
+        return 0;
+    });
     s->add_cmd(51, "OpenSaveDataFileSystem", [](Request& req, Response& rsp) -> uint32_t {
         if (req.in_size < 0x48) return fs::rc::kInvalidArgument;
         std::shared_ptr<Service> fsys;

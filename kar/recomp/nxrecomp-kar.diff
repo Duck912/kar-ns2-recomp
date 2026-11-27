@@ -1,6 +1,62 @@
 --- a/nxrecomp/program.py	2026-11-13 12:41:16.000000000 -0500
-+++ b/nxrecomp/program.py	2026-11-27 13:52:58.009743400 -0500
-@@ -641,6 +641,7 @@
++++ b/nxrecomp/program.py	2026-11-27 15:35:21.746109800 -0500
+@@ -628,6 +628,55 @@
+     if spec.get('counters'):
+         env.counters = load_fps_counters(spec['counters'], spec.get('fps_sites') or spec['census'])
+     env.compute_starts()
++    if getattr(cfg, 'cut_unsized_at_entries', False):
++        # Functions reached only through a pointer in data (a callback, a thread entry) in stretches without FDEs or sized
++        # symbols are found by no call (Kirby Air Riders: main+0x6073a0, referenced only by a relocated GOT slot; the indirect
++        # call trapped). A relocation target in .text that starts with a pointer-authentication prologue is a function.
++        # A relocation target in .text that no sized function (FDE / symbol size) contains is a function (main+0x63f9c8 opens
++        # with `cbz x0` before its pacibsp, so a prologue test is not enough).
++        sized = sorted((s, e) for s, e in env.ends.items() if e > s + 4)
++        sized_starts = [s for s, _ in sized]
++        added = []
++        for _off, _info, add in img.relocs():
++            t = env.base + add
++            if not (env.text_lo <= t < env.text_hi) or (add & 3) or t in env.ends:
++                continue
++            i = bisect.bisect_right(sized_starts, t) - 1
++            if i >= 0 and sized[i][0] <= t < sized[i][1]:
++                continue                                   # inside a function of known size: a mid-function address
++            env.ends[t] = env.text_hi
++            added.append(t)
++        # Likewise an `adr` to code no sized function contains, when the word before the target ends a block (b / ret / retab /
++        # br) and no `br` follows the adr within four words (that is a jump-table anchor): main+0x608de8 `adr` hands the
++        # printf core its put-char callback main+0x609fa4.
++        import struct as _st
++        words = _st.unpack_from('<%dI' % (img.text_size // 4), img.mem, 0)
++        def _ends_block(w):
++            return (w & 0xfc000000) == 0x14000000 or w in (0xd65f03c0, 0xd65f0fff) or (w & 0xfffffc1f) == 0xd61f0000
++        for i, w in enumerate(words):
++            if (w & 0x9f000000) != 0x10000000:
++                continue
++            imm = ((w >> 5) & 0x7ffff) << 2 | ((w >> 29) & 3)
++            if imm & (1 << 20):
++                imm -= 1 << 21
++            off = i * 4 + imm
++            t = env.base + off
++            if off <= 0 or (off & 3) or not (env.text_lo <= t < env.text_hi) or t in env.ends:
++                continue
++            if any((words[i + k] & 0xfffffc1f) == 0xd61f0000 for k in range(1, 5) if i + k < len(words)):
++                continue
++            if not _ends_block(words[off // 4 - 1]):
++                continue
++            j = bisect.bisect_right(sized_starts, t) - 1
++            if j >= 0 and sized[j][0] <= t < sized[j][1]:
++                continue
++            env.ends[t] = env.text_hi
++            added.append(t)
++        env.starts = sorted(env.ends)
++        for t in added:                                    # unsized: up to the next known entry of any kind
++            i = bisect.bisect_right(env.starts, t)
++            env.ends[t] = env.starts[i] if i < len(env.starts) else env.text_hi
++        log('%s: %d functions found through relocations' % (img.name, len(added)))
+     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
+         if a not in env.ends:
+             env.ends[a] = env.extent(a)
+@@ -641,6 +690,7 @@
      os.makedirs(outdir, exist_ok=True)
      known = set(starts)
      pending = list(starts)
@@ -8,7 +64,7 @@
      all_funcs, total, bad = [], 0, 0
      pool = multiprocessing.Pool(jobs, _worker_init, (spec,)) if jobs > 1 else None
      if pool is None:
-@@ -663,9 +664,60 @@
+@@ -663,9 +713,60 @@
                  if w not in env.ends:
                      env.ends[w] = env.extent(w)          # extent by next start, as a worker would compute it
              pending = list(new)
@@ -81,8 +137,8 @@
      # host function names to treat as noreturn-like terminators (none by default)
      noreturn_imports = ()
 --- a/nxrecomp/jumptables.py	2026-11-09 03:11:52.000000000 -0500
-+++ b/nxrecomp/jumptables.py	2026-11-27 14:50:50.055902300 -0500
-@@ -168,22 +168,28 @@
++++ b/nxrecomp/jumptables.py	2026-11-27 15:01:38.344071200 -0500
+@@ -168,22 +168,33 @@
              out.append(t)
          return out, misses
  
@@ -100,17 +156,30 @@
 +            return sorted(found) if found else None
      if count is None:
          return None
-     candidates, a = [], f.start
-     while a < f.end:
-         mn, op = f.insns.get(a, ('', ''))
-         ops2 = _ops(op)
+-    candidates, a = [], f.start
+-    while a < f.end:
+-        mn, op = f.insns.get(a, ('', ''))
+-        ops2 = _ops(op)
 -        if mn in ('adrp', 'adr', 'add') and ops2 and _regno(ops2[0]) == base_reg:
-+        if mn in ('adrp', 'adr', 'add', 'mov') and ops2 and _regno(ops2[0]) == base_reg:
-             c = _const(f, a + 4, base_reg)
-             if c is not None and lo <= c < hi and c not in candidates:
-                 candidates.append(c)
-         a += 4
+-            c = _const(f, a + 4, base_reg)
+-            if c is not None and lo <= c < hi and c not in candidates:
+-                candidates.append(c)
+-        a += 4
 -    found = set()
++    cache = f.__dict__.setdefault('_jt_candidates', {})    # per function and register: one scan, not one per jump table
++    candidates = cache.get(base_reg)
++    if candidates is None:
++        candidates, a = [], f.start
++        while a < f.end:
++            mn, op = f.insns.get(a, ('', ''))
++            if mn in ('adrp', 'adr', 'add', 'mov'):
++                ops2 = _ops(op)
++                if ops2 and _regno(ops2[0]) == base_reg:
++                    c = _const(f, a + 4, base_reg)
++                    if c is not None and lo <= c < hi and c not in candidates:
++                        candidates.append(c)
++            a += 4
++        cache[base_reg] = candidates
      for c in candidates:
          out, misses = entries(c)
          if out and misses == 0:

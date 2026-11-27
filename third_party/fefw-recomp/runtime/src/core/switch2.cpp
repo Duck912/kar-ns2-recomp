@@ -220,7 +220,10 @@ void install_switch2_hle() {
         // nn::gs graphics-frame management (Kirby Air Riders, SDK 20.5): they talk to the graphics system session that the skipped
         // GPU boot never opened (null session: SetGraphicsFrameLengthMode locked its null mutex). NVN-HLE owns the GPU: succeed.
         {"_ZN2nn2ro6detail4PutsEPKc", ro_puts},
-        {"_ZN2nn2oe30SetGraphicsTargetFrameRateAutoEv", vi_ok},   // tail-calls gs::sdk::SetGraphicsFrameLengthMode (Kirby imports this one)
+        {"_ZN2nn2oe30SetGraphicsTargetFrameRateAutoEv", vi_ok},
+        // nn::chat (Switch 2 GameChat): its user service is a console system feature; on PC chat is never active.
+        {"_ZN2nn4chat10InitializeEv", vi_ok},
+        {"_ZN2nn4chat10IsChattingEv", vi_ok},   // false   // tail-calls gs::sdk::SetGraphicsFrameLengthMode (Kirby imports this one)
         {"_ZN2nn2gs3sdk26SetGraphicsFrameLengthModeENS1_23GraphicsFrameLengthModeE", vi_ok},
         {"_ZN2nn2gs3sdk27SetGraphicsFrameRestartModeENS1_24GraphicsFrameRestartModeE", vi_ok},
         {"_ZN2nn2gs3sdk32SetGraphicsFrameGpuTimesliceModeENS1_29GraphicsFrameGpuTimesliceModeE", vi_ok},

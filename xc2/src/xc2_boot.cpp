@@ -3563,6 +3563,23 @@ int main(int argc, char **argv) {
             const BOOL ok = ::VirtualProtect(reinterpret_cast<void*>(static_cast<uintptr_t>(a0)), seg[2], PAGE_READWRITE, &old);
             NXLOG_I("boot", "NRO effectscript: data 0x%llx+0x%x writable for nn::ro (%s)", static_cast<unsigned long long>(a0), seg[2],
                     ok ? "ok" : "VirtualProtect failed");
+            // Hide the image from the guest until ldr:ro maps it: the game's rtld scans QueryMemory for modules at start up, and it
+            // took the pre-mapped NRO for a start-up module (relocated it, linked its RoModule into the module list, ran its init).
+            // Overwriting it at map time then broke that list (nn::ro::ProtectRelro walked it forever). ldr:ro gives the range the
+            // kernel's NRO states back (services/misc.cpp).
+            const uint64_t b0 = module_base("effectscript");
+            uint64_t end = 0;
+            for (uint64_t a = b0; a < b0 + 0x10000000ull;) {
+                const nxrt::mem::VmInfo vi = nxrt::mem::vm_query(a);
+                if (vi.state == nxrt::mem::kMemFree || vi.size == 0) break;
+                end = vi.addr + vi.size;
+                a = end;
+            }
+            if (end > b0) {
+                nxrt::mem::vm_set(b0, end - b0, nxrt::mem::kMemFree, 0);
+                NXLOG_I("boot", "NRO effectscript: 0x%llx+0x%llx hidden from QueryMemory until ldr:ro maps it", static_cast<unsigned long long>(b0),
+                        static_cast<unsigned long long>(end - b0));
+            }
         }
     }
 
