@@ -62,3 +62,7 @@ dump/
 *.nso
 *.spv
 keys.txt
+
+# Kirby build output and the ExeFS copied from the dump (never committed)
+kar/build/
+kar/game/

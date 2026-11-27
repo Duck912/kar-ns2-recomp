@@ -40,8 +40,10 @@ kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB 
 
 - rtld helper flag word: XC2's host handler writes 1 at rtld+0x3000. Assumed the same for Kirby, not verified.
 - Save sizes: from the program's control.nacp, not extracted yet (runtime defaults until then).
-- Game data: update 1.3.3's RomFS is a patch over the base game's; the runtime has no patch support, and kar_setup.py
-  has no .nup ingest yet. A merged RomFS (base + update) is needed before the first boot.
-- Streamline not copied yet (DLSS falls back to FSR 1).
+- Game data: DONE 2026-11-27. The .nup's update package holds the whole 1.3.3 data set as plain files (every base file,
+  11 changed ones whole, 22 new): 621 files, 21.28 GB in F:/KAR/romfs. kar_setup.py --nup unpacks it; config/profiles/kar.ini
+  (tools/run/play-kar.cmd) reads game data, saves and the shader cache from F:/KAR.
+- Streamline: copied into the boot folder's user/streamline.
+- First boot: not run yet.
 - Release-package mode of kar_setup.py.
 - Services: which ones the game opens shows only in the first guarded boot.
