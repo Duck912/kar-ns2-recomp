@@ -39,3 +39,4 @@ class Config(GameConfig):
     # around it, found by pattern match; the guest reaches it as a function entry, so it must be rooted).
     extra_entries = {'rtld': [0x0, 0x16b0]}
     patches = None
+    cut_unsized_at_entries = True     # main+0x600000.. has no FDEs: see program.lift_module

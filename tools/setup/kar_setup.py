@@ -110,6 +110,12 @@ def step_profile(r, repo):
     if not r.dry:
         dst.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src / "config.py", dst / "config.py")
+        # The lifter change the profile's cut_unsized_at_entries needs (kar/recomp/nxrecomp-cut-unsized.diff).
+        nx = repo / "third_party" / "nxrecomp" / "recomp"
+        if "cut_unsized_at_entries" not in (nx / "nxrecomp" / "config.py").read_text(encoding="utf-8"):
+            if r.run(["git", "apply", "--unsafe-paths", "--directory=" + str(nx.relative_to(repo)).replace("\\", "/"),
+                      str(src.parent / "nxrecomp-cut-unsized.diff")], cwd=repo) != 0:
+                return r.end_step("profile", started, False, "the lifter patch (nxrecomp-cut-unsized.diff) did not apply")
     return r.end_step("profile", started, True, "karns2 -> %s" % dst)
 
 

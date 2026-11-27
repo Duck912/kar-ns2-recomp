@@ -1,7 +1,12 @@
 # Kirby Air Riders: boot plan (2026-11-27)
 
-Status: launcher reskinned and built, lifter profile and boot mode written and compile-checked. Nothing has been
-compiled from the lift or run yet.
+Status (2026-11-27 13:56): first full build done. `kar/build/133/boot-n2den/kar.exe` (576 MB) linked from all five
+lifted modules with NVN-HLE from fork f950ea0 (Kirby fixes in). Not run yet: it needs the game data (RomFS), see Open.
+
+First compile lessons: main+0x600000..0x630000 has no FDEs or sized symbols, so ~730 discovered functions each lifted
+to the next listed start (tens of thousands of instructions each; 4 shards of 0.5-0.8 GB, one needed >16 GB of RAM).
+Fixed by `cut_unsized_at_entries` in the karns2 profile (lifter change kar/recomp/nxrecomp-cut-unsized.diff, applied by
+kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB -> 1.5 GB of C++, largest shard 7.9 MB.
 
 ## Pieces in this repo
 
@@ -13,7 +18,7 @@ compiled from the lift or run yet.
 | exe icon | `kar/kar.ico` (from `kar/kar-icon.svg`) | done |
 | boot mode | `xc2/src/xc2_boot.cpp`: `--game kar` (or `XC2_GAME=kar`), module table `KAR_MODULES_5` | compile-checked |
 | launcher | `launcher/` (Kirby palette, star icon, `kar-launcher.exe`, `kar.exe`) | built, pages screenshotted |
-| setup engine | `tools/setup/kar_setup.py` (the launcher calls it) | NOT written |
+| setup engine | `tools/setup/kar_setup.py` (checkout mode, `--exefs`; `--skip doctor` on this PC: version pins) | works |
 
 ## What `--game kar` does
 
@@ -35,8 +40,8 @@ compiled from the lift or run yet.
 
 - rtld helper flag word: XC2's host handler writes 1 at rtld+0x3000. Assumed the same for Kirby, not verified.
 - Save sizes: from the program's control.nacp, not extracted yet (runtime defaults until then).
-- `kar_setup.py` (ingest dump, lift with `--game karns2` and `kar/sites`, compile, link `kar.exe` with
-  `-Defines KAR_MODULES_5` and `kar/kar.ico`), modelled on `tools/setup/xcde_setup.py`.
-- First compile: 1,848 translation units for main (XC2: 537). Few jobs; one heavy job at a time on this machine.
-- NVN-HLE package rebuilt from the current fork (the Kirby fixes are after 0.1.0).
+- Game data: update 1.3.3's RomFS is a patch over the base game's; the runtime has no patch support, and kar_setup.py
+  has no .nup ingest yet. A merged RomFS (base + update) is needed before the first boot.
+- Streamline not copied yet (DLSS falls back to FSR 1).
+- Release-package mode of kar_setup.py.
 - Services: which ones the game opens shows only in the first guarded boot.

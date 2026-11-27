@@ -1,0 +1,82 @@
+--- a/nxrecomp/program.py	2026-11-13 12:41:16.000000000 -0500
++++ b/nxrecomp/program.py	2026-11-27 13:52:58.009743400 -0500
+@@ -641,6 +641,7 @@
+     os.makedirs(outdir, exist_ok=True)
+     known = set(starts)
+     pending = list(starts)
++    discovered = set()
+     all_funcs, total, bad = [], 0, 0
+     pool = multiprocessing.Pool(jobs, _worker_init, (spec,)) if jobs > 1 else None
+     if pool is None:
+@@ -663,9 +664,60 @@
+                 if w not in env.ends:
+                     env.ends[w] = env.extent(w)          # extent by next start, as a worker would compute it
+             pending = list(new)
++            discovered |= new
++        # Optional (GameConfig.cut_unsized_at_entries): an entry found by discovery has no size of its own, so its extent
++        # runs to the next entry listed BEFORE discovery. Where a module has long stretches without FDEs or sized symbols
++        # (Kirby Air Riders: a C library around main+0x600000), hundreds of small functions then each lift tens of
++        # thousands of instructions of their neighbours (four 0.5-0.8 GB shards, >16 GB to compile one). Cut every
++        # discovered entry at the next known entry of any kind (it falls through into that one), rescan what was cut for
++        # new branch targets, and repeat until nothing changes.
++        while getattr(env.cfg, 'cut_unsized_at_entries', False):
++            allk = sorted(known)
++            changed = []
++            for w in discovered:
++                i = bisect.bisect_right(allk, w)
++                nxt = allk[i] if i < len(allk) else env.text_hi
++                if nxt < env.ends[w]:
++                    env.ends[w] = nxt
++                    changed.append(w)
++            if not changed:
++                break
++            spec['ends'] = {a: env.ends[a] for a in known}
++            if pool:
++                pool.close()
++                pool = multiprocessing.Pool(jobs, _worker_init, (spec,))
++                mapper = pool.imap_unordered
++            else:
++                _worker_init(spec)
++            changed.sort()
++            parts = [changed[i:i + 400] for i in range(0, len(changed), 400)]
++            new = set()
++            for n, b, wanted in mapper(_worker_scan, parts):
++                new.update(w for w in wanted if w not in known and env.text_lo <= w < env.text_hi)
++            log('cut: %d discovered functions shortened, %d new branch targets  (%.1fs)' % (len(changed), len(new), time.time() - t0))
++            pending = sorted(new)
++            while pending:
++                known |= set(pending)
++                discovered |= set(pending)
++                for w in pending:
++                    if w not in env.ends:
++                        env.ends[w] = env.extent(w)
++                spec['ends'] = {a: env.ends[a] for a in known}
++                if pool:
++                    pool.close()
++                    pool = multiprocessing.Pool(jobs, _worker_init, (spec,))
++                    mapper = pool.imap_unordered
++                else:
++                    _worker_init(spec)
++                parts = [pending[i:i + 400] for i in range(0, len(pending), 400)]
++                more = set()
++                for n, b, wanted in mapper(_worker_scan, parts):
++                    more.update(w for w in wanted if w not in known and env.text_lo <= w < env.text_hi)
++                pending = sorted(more)
++            all_funcs = sorted(known)
+         all_funcs.sort()
+         # workers must know the new entries too (their extents are by the next start): rebuild the spec
+-        if len(all_funcs) != len(starts):
++        if len(all_funcs) != len(starts) or getattr(env.cfg, 'cut_unsized_at_entries', False):
+             spec['ends'] = {a: env.ends.get(a, env.extent(a)) for a in all_funcs}
+             if pool:
+                 pool.close()
+--- a/nxrecomp/config.py	2026-11-09 03:11:52.000000000 -0500
++++ b/nxrecomp/config.py	2026-11-27 13:52:58.010429800 -0500
+@@ -40,6 +40,7 @@
+     # a function with more than this many instructions is compiled with optnone (bounded compile time); the build's
+     # time-limit fallback (cmake/nx_cc_launcher.py) lowers it when a file still takes too long
+     optnone_insns = 20000
++    cut_unsized_at_entries = False    # cut discovered (unsized) entries at the next known entry (program.lift_module)
+ 
+     # host function names to treat as noreturn-like terminators (none by default)
+     noreturn_imports = ()
