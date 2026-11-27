@@ -27,7 +27,9 @@ param(
     [string]$IniPath = '',
     # Where the shipped per-module site lists live (default xc2\sites). Another game's modules (XC:DE's main) point this at
     # its own folder: XC2's lists expect XC2's code bytes.
-    [string]$SitesDir = ''
+    [string]$SitesDir = '',
+    # The lifter's game profile (third_party/nxrecomp/recomp/games/<name>): xc2ns2 for Xenoblade, karns2 for Kirby.
+    [string]$Game = 'xc2ns2'
 )
 $ErrorActionPreference = 'Stop'
 $root = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'xc2'   # tools\build -> the checkout's xc2
@@ -141,7 +143,7 @@ if (-not $SkipLift) {
             # speed on screen. The scaling this build used to apply had nothing to correct, and it was the only way
             # the game could die inside fps_fs (0xC0000005 reading address 0x3, eight seconds in), so the path is
             # gone rather than repaired. xc2_boot.cpp no longer carries the helpers or the census either.
-            & $py -m nxrecomp lift $src $out --game xc2ns2 --name $m --base $base --jobs $Jobs @sitesArg 2>&1 |
+            & $py -m nxrecomp lift $src $out --game $Game --name $m --base $base --jobs $Jobs @sitesArg 2>&1 |
                 ForEach-Object { Write-Host "  $_" }
             if ($LASTEXITCODE -ne 0) { throw "lift failed for $m" }
             Set-Content -LiteralPath $stampFile -Value $base -Encoding ascii
