@@ -5,3 +5,31 @@
 
 midhook 7100e8e3d4   # job pop: x19 = job, x11 = *(job+0xa8) (address of the waiter's counter pointer)
 midhook 7100e8f298   # job wait set: x19 = current job, x24 = address of the counter pointer (a slot on the waiter's stack)
+
+# Output resolution experiments (docked 1920x1080 / handheld 1280x720 picks): the movz immediates are read from guest
+# memory, so the runtime can write another size into these instructions at boot ([kar] resolution).
+dynimm 7102d5cf38   # mov w9, #1920 -> +0x110 (docked; csel with 1280)
+dynimm 7102d5cf4c   # mov w9, #1080 -> +0x114
+dynimm 7102d60ac4   # mov w8, #1920 -> +0xe4 (size above 1280x720)
+dynimm 7102d60ad4   # mov w9, #1080 -> +0xe8
+dynimm 7102d699c0   # mov w24, #1920 (mode buffer)
+dynimm 7102d699c4   # mov w23, #1080
+dynimm 7102ecb820   # mov w1, #1920 -> f_7101093270(obj, w, h)
+dynimm 7102ecb824   # mov w2, #1080
+dynimm 7102ecbd08   # mov w1, #1920 -> f_7101093270(obj, w, h)
+dynimm 7102ecbd10   # mov w2, #1080
+dynimm 7103ae0c50   # mov w1, #1920
+dynimm 7103ae0c54   # mov w2, #1080
+
+# The size the game hands its DLSS setup (main+0x5ae2190: w8/w9 = object +0x210/+0x214, 1920x1080 docked): an inline hook
+# before they are stored can give another output size. The DLSS layer clamps its inputs to 2048x1152 (main+0x5b64860..):
+# those compares and limits read their immediates from guest memory so the limit can follow.
+inline 7105ae21b0   # stp w8, w9, [sp, #0x8]: w8 = width, w9 = height of the DLSS output
+dynimm 7105b64860   # cmp w16, #0x800
+dynimm 7105b64864   # mov w17, #0x800
+dynimm 7105b64868   # mov w18, #0x480
+dynimm 7105b64870   # cmp w15, #0x480
+dynimm 7105b64878   # cmp w8, #0x800
+dynimm 7105b64880   # cmp w9, #0x480
+dynimm 7105b64888   # cmp w14, #0x800
+dynimm 7105b64890   # cmp w13, #0x480

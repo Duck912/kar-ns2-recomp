@@ -3095,6 +3095,44 @@ int main(int argc, char **argv) {
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
     if (game_kar) {
         NXLOG_I("boot", "game: Kirby Air Riders - no Xenoblade main hooks or function replacements");
+        // Experiment: KAR_OUT_SCALE=<percent> scales the output size the game hands its DLSS setup (main+0x5ae21b0, w8 x w9).
+        if (const char* s = std::getenv("KAR_OUT_SCALE"); s && std::atoi(s) > 0) {
+            static int pct = std::atoi(s);
+            nxrt::hook_add_inline(0x7105ae21b0ull, [](Ctx* c, uint64_t, void*) {
+                const uint32_t w = static_cast<uint32_t>(c->x[8]), h = static_cast<uint32_t>(c->x[9]);
+                const uint32_t nw = w * pct / 100, nh = h * pct / 100;
+                static std::atomic<int> logged{0};
+                if (logged.fetch_add(1) < 8) NXLOG_W("kar", "DLSS output %ux%u -> %ux%u", w, h, nw, nh);
+                c->x[8] = nw;
+                c->x[9] = nh;
+            });
+        }
+        // Experiments: KAR_POKE=<main offset hex>=<u32 hex>[,...] writes into main's loaded image before the game runs
+        // (the engine's static settings, e.g. EngineData's screen size at main+0x91d2f98).
+        if (const char* pk = std::getenv("KAR_POKE"); pk && *pk) {
+            for (const char* p = pk; *p;) {
+                char* e = nullptr;
+                const uint64_t off = std::strtoull(p, &e, 16);
+                if (!e || *e != '=') break;
+                const uint32_t val = static_cast<uint32_t>(std::strtoul(e + 1, &e, 16));
+                const uint64_t a = 0x7100000000ull + off;
+                if (nxrt::mem::is_mapped(a, 4)) {
+                    // Code pages are not writable: lift the protection around the write (dynimm sites read their
+                    // instruction words from here).
+                    void* const hp = reinterpret_cast<void*>(static_cast<uintptr_t>(a));
+                    DWORD prot = 0;
+                    const BOOL unprot = VirtualProtect(hp, 4, PAGE_READWRITE, &prot);
+                    const uint32_t old = *reinterpret_cast<uint32_t*>(hp);
+                    *reinterpret_cast<uint32_t*>(hp) = val;
+                    if (unprot) VirtualProtect(hp, 4, prot, &prot);
+                    NXLOG_W("kar", "poke main+0x%llx: 0x%x -> 0x%x", (unsigned long long)off, old, val);
+                } else {
+                    NXLOG_W("kar", "poke main+0x%llx: not mapped", (unsigned long long)off);
+                }
+                if (*e != ',') break;
+                p = e + 1;
+            }
+        }
         // Job-system trace (kar/sites/sites-main.txt): every wait-set goes into a ring; the queue's read of a waiter's counter
         // pointer logs the job and its recorded wait-sets when the pointer or its target is null (the boot-5/9 crash).
         struct WaitRec { uint64_t job, slot, val, t; uint32_t tid; };

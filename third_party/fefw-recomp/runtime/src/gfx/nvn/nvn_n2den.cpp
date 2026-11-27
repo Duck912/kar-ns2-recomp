@@ -40,6 +40,10 @@ constexpr const char* kTag = "nvn.n2den";
 constexpr size_t kSlots = 1024;  // more than the NVN2 function table (n2den implements ~650)
 
 std::array<std::atomic<int32_t>, kSlots> g_ids{};
+// Diagnostics: NXRT_NVN_TRACE_CALLS=<name>[,<name>...] logs those NVN functions' calls (x0..x3 and the guest's return address),
+// the first 400 of each (the code that sets a texture's size, for instance).
+std::array<const char*, kSlots> g_trace_name{};
+std::array<std::atomic<uint32_t>, kSlots> g_trace_count{};
 std::atomic<bool> g_active{false};
 std::mutex g_mu;
 std::unordered_map<std::string, uint64_t> g_addresses;  // name -> thunk address
@@ -51,6 +55,23 @@ void Trampoline(::Ctx* c) {
     static_assert(sizeof(r.x) == sizeof(c->x) && sizeof(r.v) == sizeof(c->v));
     std::memcpy(r.x, c->x, sizeof(r.x));
     std::memcpy(r.v, c->v, sizeof(r.v));
+    if (const char* tn = g_trace_name[I]; tn != nullptr) {
+        // NXRT_NVN_TRACE_ARG1=<hex>: only calls whose second argument is that value (a width, say), with the frame chain.
+        static const uint64_t only = [] { const char* v = std::getenv("NXRT_NVN_TRACE_ARG1"); return v ? std::strtoull(v, nullptr, 16) : 0ull; }();
+        if ((!only || c->x[1] == only) && g_trace_count[I].fetch_add(1, std::memory_order_relaxed) < 400) {
+            char chain[256] = {};
+            size_t n = 0;
+            uint64_t fp = c->x[29];
+            for (int d = 0; d < 8 && fp && (fp & 7) == 0 && mem::is_mapped(fp, 16); ++d) {
+                const uint64_t lr = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(fp + 8));
+                n += std::snprintf(chain + n, sizeof(chain) - n, " %llx", (unsigned long long)lr);
+                fp = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(fp));
+                if (n >= sizeof(chain) - 20) break;
+            }
+            NXLOG_I(kTag, "trace %s(0x%llx, 0x%llx, 0x%llx, 0x%llx) lr 0x%llx chain%s", tn, (unsigned long long)c->x[0],
+                    (unsigned long long)c->x[1], (unsigned long long)c->x[2], (unsigned long long)c->x[3], (unsigned long long)c->x[30], chain);
+        }
+    }
     N2denNvnhle::Call(g_ids[I].load(std::memory_order_relaxed), r);
     std::memcpy(c->x, r.x, sizeof(uint64_t) * 31);  // x0..x30; sp (x[31]) is the caller's
     std::memcpy(c->v, r.v, sizeof(r.v));
@@ -78,6 +99,10 @@ uint64_t Resolve(const char* name) {
     }
     const size_t slot = g_next_slot++;
     g_ids[slot].store(id, std::memory_order_relaxed);
+    if (const char* tr = std::getenv("NXRT_NVN_TRACE_CALLS"); tr && *tr) {
+        const std::string list = std::string{","} + tr + ",";
+        if (list.find(std::string{","} + name + ",") != std::string::npos) g_trace_name[slot] = _strdup(name);
+    }
     const std::string thunk_name = std::string{"n2den/"} + name;
     const uint64_t address = hle_register(thunk_name.c_str(), g_table[slot]);
     g_addresses.emplace(name, address);
