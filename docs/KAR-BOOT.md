@@ -52,5 +52,15 @@ kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB 
   f_7100e907c0). No frame presented. Next: find which thread main joins and why the job queue never gets work (lost
   wake-up, fiber not resumed, or a stubbed NVN/SDK call the init thread waits on). Freeze report:
   kar/build/133/boot-n2den/kar_freeze.txt; logs work/logs/play-20261127-141024.log.
+  Cause of the boot-4 hang: a job fiber (guest-85) polls nn::pl::GetBuiltInFontData every 5 ms until the shared
+  system fonts load; the runtime had no font (empty slots). Fixed: kar_setup.py copies runtime/assets/fonts
+  (DejaVuSans.ttf, served in every slot) next to kar.exe. (The other waiters were consequences: guest-92 holds a pool
+  mutex while waiting on a condition variable nobody signals yet.)
+- Boot 5 (fonts in): past the font poll, crash at 2.75 s on a worker in the job queue's pop function f_7100e8e320
+  (called from f_7100e8f260 <- f_7100fbd3e0 <- fiber f_7100e902a0): for a job with a wait condition (type <= 3 at
+  job+0xc0) it reads the counter through *(job+0xa8), which is null -> read of address 0. Next: find who queues that
+  job (f_7100fbd3e0's pool) and which call gave it a null counter (suspects: stubbed NVN procs - the game asks for ~120
+  procs n2den does not have, e.g. nvnDeviceRegisterFastClear*Index, device message/command buffers, dirty tile maps -
+  or an SDK service answering 0). Log: work/logs/play-20261127-141602.log.
 - Release-package mode of kar_setup.py.
 - Services: which ones the game opens shows only in the first guarded boot.

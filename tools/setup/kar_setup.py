@@ -143,6 +143,13 @@ def step_link(r, repo):
                          "-ExeName", EXE, "-IconFile", repo / "kar" / "kar.ico",
                          "-N2denDist", nvnhle_dist(repo)), cwd=repo, on_line=base.build_progress(r, "link"))
     ok = (repo / BOOT / EXE).is_file()
+    # The shared system fonts (pl:u): Kirby polls nn::pl::GetBuiltInFontData until they are loaded and never gets past it
+    # with empty slots (measured 2026-11-27: the boot hung there). The runtime serves fonts\DejaVuSans.ttf next to the exe
+    # in every slot (no CJK or Nintendo symbols; real BFTTF dumps go in [pl] font_dir).
+    if ok and not r.dry:
+        fonts = repo / "third_party" / "fefw-recomp" / "runtime" / "assets" / "fonts"
+        if (fonts / "DejaVuSans.ttf").is_file():
+            shutil.copytree(fonts, repo / BOOT / "fonts", dirs_exist_ok=True)
     return r.end_step("link", started, rc == 0 and ok, "" if rc == 0 and ok else "build-boot.ps1 failed")
 
 
