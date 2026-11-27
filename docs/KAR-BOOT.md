@@ -83,3 +83,11 @@ Fixed on the way (all in this repo):
 Next: why the picture is black. Check whether the game submits draws to NVN-HLE at all (or only the overlay is presented),
 what the game is waiting for (main joins a thread; guest-124 f_7102ecae20 is the busiest), and compare with the emulator
 build where the same NVN-HLE renders the title.
+
+## Status 2026-11-27 15:50: TITLE SCREEN
+
+The window shows the Kirby Air Riders title screen (logo, copyright lines, "Ver. 1.3.3", GameShare) at a steady 60 fps
+presents (NVN-HLE log: present #600 at 12.7 s, #1200 at 22.7 s). The earlier "black screen" was a build from before the
+last fixes. Known gaps: the three Nintendo button glyphs before "GameShare" are boxes (DejaVu fallback has no Nintendo
+symbols: real font dumps in [pl] font_dir), input not tested, no further than the title yet.
+Frame capture for checks: EDEN_NX2_FRAME_CAPTURE=<dir>, EDEN_NX2_FRAME_CAPTURE_EVERY=<n> (TGA; kar-work tga2png.py).
