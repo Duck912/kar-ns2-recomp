@@ -6,7 +6,7 @@ Open an issue with:
 
 - the build you ran (the release tag or the commit),
 - your GPU, driver and Windows version,
-- the log from `work\logs\` (one file per launch, written by `tools\run\play-301.cmd`; it is timestamped so it
+- the log from `work\logs\` (one file per launch, written by `tools\run\play-kar.cmd`; it is timestamped so it
   survives the next start),
 - and, if the problem is visual, the area of the game and what you expected to see.
 
@@ -14,6 +14,10 @@ If you can, say whether the problem also happens with `[dlss] upscaler = taau` a
 `[gfx] window_width/height` set to 1280x720 — that separates renderer problems from upscaler problems.
 
 ## Building
+
+For Kirby Air Riders the setup engine does the whole chain from your own `.nup`
+(`python tools\setup\kar_setup.py --repo . --install work\play --nup <your .nup>`; see the README and
+[docs/KAR-BOOT.md](docs/KAR-BOOT.md)). The commands below are the base project's (Xenoblade) manual route.
 
 See [docs/BUILD.md](docs/BUILD.md). In short: a Windows toolchain (MSVC + LLVM clang-cl, CMake, Ninja,
 .NET SDK, Vulkan SDK, Python 3.12), your own game dump in `xc2/game/`, then
@@ -29,7 +33,7 @@ See [docs/BUILD.md](docs/BUILD.md). In short: a Windows toolchain (MSVC + LLVM c
 ## Before you open a pull request
 
 - Read [docs/INVARIANTS.md](docs/INVARIANTS.md) — the three rules above all else.
-- Keep the guest data out of the diff. Nothing under `xc2/game/` may be committed.
+- Keep the guest data out of the diff. Nothing under `xc2/game/` or `kar/game/` may be committed.
 - If you change a shader patch, run `tools\build\patch-shaders.ps1 -Check` and make sure it exits 0.
 - If you change a file under `third_party/fefw-recomp/`, add the change to that directory's
   `MODIFICATIONS.md` (GPL-3.0 requires a modification notice).

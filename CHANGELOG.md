@@ -1,7 +1,28 @@
 # Changelog
 
-Dated milestones. The §-numbered evidence sections named on the right are part of the project's internal
-notes, which are not published with this repository.
+Dated milestones for the Kirby Air Riders port. The entries from 2026-11-09 to 2026-11-18 below the Kirby section
+belong to the base project (Xenoblade); the §-numbered evidence sections named in them are part of that
+project's internal notes, which are not published with this repository.
+
+## Unreleased
+
+Early bring-up of **Kirby Air Riders** (Nintendo Switch 2, update 1.3.3). Not playable yet.
+
+- **The CPU code translates completely.** All five modules (main, sdk, subsdk0, subsdk1, rtld) lift with no
+  untranslated instruction word; main alone is 220,778 functions and 9,799 jump tables
+  ([docs/KAR-LIFT-CHECK.md](docs/KAR-LIFT-CHECK.md)).
+- **A `karns2` lifter profile and the `kar` game folder.** Hook site lists, the supported build (1.3.3), the icon,
+  and a lifter change that cuts functions without symbol sizes at the next entry point, which halves the lifted
+  size of main (50.6 M to 23.8 M instructions) and keeps every compile shard small.
+- **`--game kar` in the boot program**: Kirby's module table, program id, title name and version, Switch 2 GOB
+  order, 60 Hz present pacing, and the loader fix-ups at Kirby's addresses.
+- **Setup from the `.nup`** (`tools/setup/kar_setup.py`): the update package alone holds the whole 1.3.3 data set.
+  The run profile `config/profiles/kar.ini` and `tools/run/play-kar.cmd` start the game; the launcher has a
+  Kirby palette and star icon and builds as `kar-launcher.exe`.
+- **Runtime fixes from the first boots**: fibers run on their own context with the running thread's TLS, the crash
+  report survives concurrent faults, and the shared system fonts are served (the game polled for them forever).
+- **Known**: the game loads its first archives and its job workers start, then stops in the job queue before the
+  first frame ([docs/KAR-BOOT.md](docs/KAR-BOOT.md)).
 
 ## 2026-11-18 · 0.1.2 (small update)
 

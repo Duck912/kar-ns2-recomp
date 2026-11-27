@@ -5,10 +5,16 @@ It says what the project is, what must not break, and where to look. Everything 
 
 ## What this is
 
-Static recompilation of *Xenoblade Chronicles 2 — Nintendo Switch 2 Edition* (retail 3.0.1) to native Windows
-and Vulkan. The game's NSO modules are lifted to C++ by [nxrecomp](https://github.com/drakolordx7/nxrecomp) and
-linked against the runtime in `third_party/fefw-recomp`, which replays the game's NVN/NVN2 command stream on
-Vulkan. It is not an emulator: there is no interpretation at run time.
+Static recompilation of *Kirby Air Riders* (Nintendo Switch 2, update 1.3.3) to native Windows and Vulkan. The
+game's NSO modules are lifted to C++ by [nxrecomp](https://github.com/drakolordx7/nxrecomp) and linked against the
+runtime in `third_party/fefw-recomp`, which replays the game's NVN/NVN2 command stream on Vulkan (NVN-HLE). It is
+not an emulator: there is no interpretation at run time.
+
+The Kirby port lives in `kar/` (lifter profile, hook sites, supported build) and is set up by
+`tools/setup/kar_setup.py`; [docs/KAR-BOOT.md](docs/KAR-BOOT.md) is the working state and
+[docs/KAR-LIFT-CHECK.md](docs/KAR-LIFT-CHECK.md) the lift check. The repository started from the Xenoblade ports
+of the same runtime, so most other docs and the `xc2/` folder still describe that game; where a document names
+Xenoblade, it is the base project's record, kept as it was.
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the picture; [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) has
 the measured frame rates and the known issues.

@@ -25,14 +25,14 @@ Nothing was compiled or run; this only checks that the CPU code can be translate
 | rtld    |        37 |           3 |            0 |              0 |         1 | 156 KB |   1 s |
 
 Discovery settled after four rounds on main (1,334 -> 834 -> 18 -> 0 extra branch targets).
-Output lives outside the repo at C:/re/kar-work/lift/out (logs: cover-1.3.3.txt, lift-small.txt, lift-main.txt).
+Output lives outside the repo (logs: cover-1.3.3.txt, lift-small.txt, lift-main.txt).
 
 ## What this means
 
 - The CPU side translates completely. No lifter work is needed before a first build.
 - main is about 10x XC2's (24 M instruction words against about 2.6 M, 220 k functions against about 50 k).
   The compile is the cost: 1,848 translation units against XC2's 537 (180 s at -Jobs 6), so expect a long
-  first compile and heavy RAM per clang-cl job. Use few jobs on a 32 GB machine.
+  first compile and heavy RAM per clang-cl job. Use few jobs.
 - subsdk1 is 40 MB on disk but only 0.9 MB of code: the rest is data (likely DLSS/NDSR network weights).
 - The sdk names the usual service set (acc, aoc, audout/audren, bcat, bsd, caps, friend, fsp-srv, hid, ldn, lm, mii,
   nfc/nfp, nifm, nsd, nvdrv, pctl, pl, prepo, set, ssl, time, ...). Which ones the game actually opens, and which the

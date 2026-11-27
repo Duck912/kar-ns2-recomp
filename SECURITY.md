@@ -20,5 +20,5 @@ Out of scope: the game itself, and anything that requires the attacker to alread
 
 ## What this repository does not contain
 
-No game code, no game assets, no keys, no firmware. If you find any of those committed by accident, report it
+No game code (no Kirby Air Riders or Xenoblade modules), no game assets, no keys, no firmware. If you find any of those committed by accident, report it
 as a security issue so it can be removed.
