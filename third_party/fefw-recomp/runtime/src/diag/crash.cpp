@@ -48,6 +48,7 @@ void (*g_on_report)(const char*, void*) = nullptr;
 void* g_user = nullptr;
 
 std::atomic<bool> g_in_handler{false};          // set while the handler runs: a second exception terminates
+std::atomic<DWORD> g_handler_tid{0};            // the thread running the handler (another thread that crashes waits for it)
 std::atomic<bool> g_overflow_reported{false};   // the vectored handler already reported this stack overflow
 std::atomic<uint32_t> g_reports{0};
 
@@ -304,6 +305,13 @@ void emit(const std::string& text) {
 }
 
 [[noreturn]] void second_exception() {
+    // Another thread crashing while the first one writes its report (Kirby Air Riders runs the same job code on five worker
+    // threads, which fault together): let the first finish, its TerminateProcess ends this thread too. Only a fault inside the
+    // handler on the handler's own thread terminates at once.
+    if (g_handler_tid.load() != GetCurrentThreadId()) {
+        for (int i = 0; i < 100 && g_in_handler.load(); ++i) Sleep(50);
+        if (g_in_handler.load()) Sleep(INFINITE);
+    }
     std::fputs("nxrt: second exception inside the crash handler, terminating\n", stderr);
     std::fflush(stderr);
     TerminateProcess(GetCurrentProcess(), g_exit_code);
@@ -315,6 +323,7 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
         g_overflow_reported.exchange(false))
         return EXCEPTION_CONTINUE_SEARCH;  // the vectored handler already wrote this report
     if (g_in_handler.exchange(true)) second_exception();
+    g_handler_tid = GetCurrentThreadId();
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) {
         g_in_handler = false;
         return EXCEPTION_CONTINUE_SEARCH;
@@ -335,6 +344,7 @@ LONG WINAPI crash_vectored(EXCEPTION_POINTERS* ep) {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
     if (g_in_handler.exchange(true)) second_exception();
+    g_handler_tid = GetCurrentThreadId();
     g_ov_rec = *ep->ExceptionRecord;
     g_ov_ctx = *ep->ContextRecord;
     g_ov_tid = GetCurrentThreadId();

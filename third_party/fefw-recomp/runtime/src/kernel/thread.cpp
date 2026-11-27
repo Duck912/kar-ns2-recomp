@@ -80,7 +80,12 @@ KThread::~KThread() {
 }
 
 KThread* current_thread() { return t_self; }
-::Ctx* current_ctx() { return t_self ? &t_self->ctx : nullptr; }
+// A guest fiber runs on a context of its own (core/fiber_hle.cpp): lifted code keeps its Ctx* for the whole call chain, and a
+// fiber may resume on another host thread, so the context has to travel with the fiber, not stay with the thread.
+thread_local ::Ctx* t_active_ctx = nullptr;
+::Ctx* current_ctx() { return t_active_ctx ? t_active_ctx : (t_self ? &t_self->ctx : nullptr); }
+::Ctx* thread_ctx() { return t_self ? &t_self->ctx : nullptr; }
+void set_active_ctx(::Ctx* c) { t_active_ctx = c; }
 
 uint32_t thread_create(const ThreadParams& p) {
     auto t = std::make_shared<KThread>();

@@ -135,7 +135,9 @@ uint32_t thread_start(uint32_t handle);                    // result code
 uint32_t main_thread_adopt(uint64_t stack_size, const char* name = "main");
 void main_thread_release();                                // the adopted main thread is done: unregisters it from diag and marks it exited
 KThread* current_thread();                                 // nullptr on a host thread that is not a guest thread
-::Ctx* current_ctx();                                      // current_thread()->ctx or nullptr
+::Ctx* current_ctx();                                      // the running context: a fiber's own (set_active_ctx), else current_thread()->ctx, or nullptr
+::Ctx* thread_ctx();                                       // current_thread()->ctx even while a fiber runs (its TPIDR/TPIDRRO are the thread's)
+void set_active_ctx(::Ctx* c);                             // fiber_hle: the running fiber's own context; nullptr = the thread's
 std::vector<std::shared_ptr<KThread>> threads();           // every thread ever created and not yet destroyed
 bool thread_join(uint32_t handle, uint32_t timeout_ms);    // host-side wait for the thread to finish (tests, shutdown)
 void kernel_reset();                                       // tests: join/forget threads, clear handles, sync state (no thread may run guest code)

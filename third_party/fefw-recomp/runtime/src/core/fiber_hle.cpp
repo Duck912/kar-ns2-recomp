@@ -34,6 +34,7 @@ struct HostFiber {
     uint64_t arg = 0;
     uint64_t stack_top = 0;   // guest stack the entry runs on
     Ctx ctx{};                // guest context saved while another fiber runs
+    Ctx own{};                // the context the fiber RUNS on: lifted code holds its address across switches and threads
     HostFiber* caller = nullptr;   // fiber that switched here (returned to when the entry ends)
     bool started = false;
     bool done = false;
@@ -80,12 +81,23 @@ HostFiber* current_or_convert(Ctx* c) {
 VOID CALLBACK fiber_entry(void* param) {
     auto* f = static_cast<HostFiber*>(param);
     t_current = f;
-    Ctx* c = kernel::current_ctx();
+    // The fiber runs on its own context (f->own), never on the thread's: lifted code keeps this Ctx* for its whole call chain,
+    // and Kirby Air Riders' job system resumes a fiber on whichever worker thread is free. On the thread's context, a fiber
+    // resumed on worker B kept writing worker A's registers while A ran other code on them (a callee-saved x19 turned into 1
+    // inside nn::os::WaitConditionVariable). TPIDR/TPIDRRO are the running thread's: a fiber switch never changes them.
+    Ctx* base = kernel::thread_ctx();
+    Ctx* c = &f->own;
     *c = f->ctx;
+    if (base) {
+        c->tpidr = base->tpidr;
+        c->tpidrro = base->tpidrro;
+    }
     c->x[0] = f->arg;
     c->x[31] = f->stack_top;
     c->x[30] = 0;
     c->ex_addr = ~0ull;
+    f->started = true;
+    kernel::set_active_ctx(c);
     NXLOG_I("fiber", "fiber 0x%llx starts (entry 0x%llx, arg 0x%llx, sp 0x%llx)", (unsigned long long)f->guest,
             (unsigned long long)f->fn, (unsigned long long)f->arg, (unsigned long long)f->stack_top);
     dispatch_call(c, f->fn);
@@ -173,7 +185,22 @@ void hle_switch_to_fiber(Ctx* c) {
     t_current = tgt;
     ::SwitchToFiber(tgt->win);
     t_current = cur;                 // resumed here: this fiber is current again
-    *c = cur->ctx;
+    {
+        // Resumed, possibly on another host thread than the one it left (see fiber_entry). A fiber's context (c == &cur->own)
+        // was not touched meanwhile; the thread's own context is put back as saved, as before. Either way the TLS registers
+        // are the thread's that runs now.
+        Ctx* base = kernel::thread_ctx();
+        if (c == base) {
+            *c = cur->ctx;
+            kernel::set_active_ctx(nullptr);
+        } else {
+            kernel::set_active_ctx(c);
+            if (base) {
+                c->tpidr = base->tpidr;
+                c->tpidrro = base->tpidrro;
+            }
+        }
+    }
     c->x[0] = 0;
 }
 
