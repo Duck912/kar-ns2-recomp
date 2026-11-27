@@ -44,6 +44,13 @@ kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB 
   11 changed ones whole, 22 new): 621 files, 21.28 GB in F:/KAR/romfs. kar_setup.py --nup unpacks it; config/profiles/kar.ini
   (tools/run/play-kar.cmd) reads game data, saves and the shader cache from F:/KAR.
 - Streamline: copied into the boot folder's user/streamline.
-- First boot: not run yet.
+- First boots 2026-11-27 (90 s cap, guard_kar.ps1): boot 1 crashed (fiber used the creating thread's TLS), boot 2/3
+  register corruption (fibers shared the worker thread's Ctx when moved between workers) - both fixed in the runtime's
+  fiber_hle.cpp. Boot 4: no crash; NVN-HLE starts (2560x1440), the game loads Bin/Nvn2-upper_left.ndsr, assets.cat,
+  assets_a000/b000.dat, schema.bin, then HANGS at ~0.5 s of game time: main in nnMain -> ThreadManager::WaitThread (joins
+  a thread), every job worker in its fiber in WaitConditionVariable (f_7100e8fe00 <- f_7100e925c0 <- fiber entry
+  f_7100e907c0). No frame presented. Next: find which thread main joins and why the job queue never gets work (lost
+  wake-up, fiber not resumed, or a stubbed NVN/SDK call the init thread waits on). Freeze report:
+  kar/build/133/boot-n2den/kar_freeze.txt; logs work/logs/play-20261127-141024.log.
 - Release-package mode of kar_setup.py.
 - Services: which ones the game opens shows only in the first guarded boot.
