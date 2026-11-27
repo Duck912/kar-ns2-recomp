@@ -56,6 +56,8 @@ GAME_ENV = {
     "NXRT_NVN_PRESENT_INTERVAL_HZ": "60",
     # compute shaders compiled in the background at creation (idle priority), not at their first dispatch (scene stalls)
     "EDEN_NX2_NVN_COMPUTE_AT_CREATE": "idle",
+    # precompile every stored compute program before the first frame (driver cache warm, pipelines discarded)
+    "EDEN_NX2_NVN_PRECOMPILE": "1",
 }
 
 

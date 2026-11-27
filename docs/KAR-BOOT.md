@@ -91,3 +91,17 @@ presents (NVN-HLE log: present #600 at 12.7 s, #1200 at 22.7 s). The earlier "bl
 last fixes. Known gaps: the three Nintendo button glyphs before "GameShare" are boxes (DejaVu fallback has no Nintendo
 symbols: real font dumps in [pl] font_dir), input not tested, no further than the title yet.
 Frame capture for checks: EDEN_NX2_FRAME_CAPTURE=<dir>, EDEN_NX2_FRAME_CAPTURE_EVERY=<n> (TGA; kar-work tga2png.py).
+
+## Status 2026-11-27 17:10: music, input, shaders precompiled before boot
+
+- Music: Kirby decodes with the synchronous hardware Opus API; `kar_opus_install()` (xc2/src/x2_opus301.cpp) answers it
+  with the SDK's software decoders.
+- Shader stutter: compute pipelines compiled at first dispatch (100-600 ms each). With `EDEN_NX2_NVN_PRECOMPILE=1`
+  (kar.ini, kar_setup.py) NVN-HLE compiles every compute program in the shader store that the state list does not cover
+  before the first frame (~3.8 min the first time, ~15-20 s after that, from the driver's disk cache). Programs that read
+  textures still get their exact build on first use, and the state list then records them for the next boot. Test
+  boots: 1045 first dispatches after the precompile, 2.7 s in all, 2 over 100 ms.
+- A splash over the game window (launcher colours, the exe's star icon, bar and count) shows the shader progress while
+  the window is still black (runtime gfx/nvn/nvn_n2den.cpp, NVN-HLE `SetLoadProgress`).
+- Fixed in NVN-HLE: precompiled pipelines kept out of the app VkPipelineCache (it reached 800 MB and the process
+  crossed the 16 GB commit limit); an NVN2 control-section read that ran past the end of a mapping (crash at ~97 s).

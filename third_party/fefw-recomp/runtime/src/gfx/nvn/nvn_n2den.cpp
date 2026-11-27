@@ -15,6 +15,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <cwchar>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -157,6 +159,143 @@ void OverlayRecord(void* user, const N2denNvnhle::OverlayDevice& d, const N2denN
 }
 void OverlayRelease(void* user) { static_cast<gfx::Overlay*>(user)->release_foreign(); }
 
+
+// ---- Shader loading splash ------------------------------------------------------------------------------------------------
+// While NVN-HLE rebuilds its pipeline cache and precompiles the shader store before the first frame (the game window stays
+// black), a small window over the game shows the exe's icon, a bar and the count, in the launcher's colours. Its own
+// thread and message loop; the library's workers only store the numbers and post a repaint.
+namespace splash {
+std::atomic<size_t> g_done{0}, g_total{0};
+std::atomic<bool> g_open{false}, g_closing{false};
+std::atomic<HWND> g_hwnd{nullptr};
+HWND g_owner = nullptr;
+
+constexpr COLORREF kBg = RGB(0xf0, 0xea, 0xd6), kBorder = RGB(0xd2, 0xb4, 0x8c), kSunken = RGB(0xe8, 0xdd, 0xc2),
+                   kText = RGB(0x20, 0x1b, 0x42), kDim = RGB(0x5a, 0x50, 0x70), kGold = RGB(0xe9, 0xc8, 0x4a),
+                   kGoldDeep = RGB(0x8a, 0x5a, 0x00);
+constexpr int kW = 480, kH = 168;
+
+void Paint(HWND h) {
+    PAINTSTRUCT ps;
+    HDC wdc = ::BeginPaint(h, &ps);
+    HDC dc = ::CreateCompatibleDC(wdc);
+    HBITMAP bmp = ::CreateCompatibleBitmap(wdc, kW, kH);
+    HGDIOBJ old_bmp = ::SelectObject(dc, bmp);
+    RECT all{0, 0, kW, kH};
+    HBRUSH bg = ::CreateSolidBrush(kBg);
+    ::FillRect(dc, &all, bg);
+    ::DeleteObject(bg);
+    HBRUSH frame = ::CreateSolidBrush(kBorder);
+    ::FrameRect(dc, &all, frame);
+    ::DeleteObject(frame);
+
+    static HICON icon = static_cast<HICON>(::LoadImageW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 96, 96, 0));
+    if (icon) ::DrawIconEx(dc, 28, (kH - 96) / 2, icon, 96, 96, 0, nullptr, DI_NORMAL);
+
+    const size_t done = g_done.load(), total = g_total.load();
+    const double frac = total ? std::min(1.0, static_cast<double>(done) / static_cast<double>(total)) : 0.0;
+    const int x0 = 148, x1 = kW - 32;
+    ::SetBkMode(dc, TRANSPARENT);
+    HFONT big = ::CreateFontW(-22, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    HFONT small = ::CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    HGDIOBJ old_font = ::SelectObject(dc, big);
+    ::SetTextColor(dc, kText);
+    RECT r1{x0, 38, x1, 70};
+    ::DrawTextW(dc, L"Compiling shaders", -1, &r1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+    // The bar: a sunken track and a gold fill that deepens towards its end (the launcher's build bar).
+    RECT track{x0, 82, x1, 92};
+    HBRUSH sunk = ::CreateSolidBrush(kSunken);
+    ::FillRect(dc, &track, sunk);
+    ::DeleteObject(sunk);
+    const int fill = static_cast<int>((x1 - x0) * frac);
+    for (int i = 0; i < fill; ++i) {
+        const double k = static_cast<double>(i) / std::max(1, x1 - x0);
+        const COLORREF c = RGB(static_cast<int>(GetRValue(kGold) + (GetRValue(kGoldDeep) - GetRValue(kGold)) * k),
+                               static_cast<int>(GetGValue(kGold) + (GetGValue(kGoldDeep) - GetGValue(kGold)) * k),
+                               static_cast<int>(GetBValue(kGold) + (GetBValue(kGoldDeep) - GetBValue(kGold)) * k));
+        HPEN pen = ::CreatePen(PS_SOLID, 1, c);
+        HGDIOBJ op = ::SelectObject(dc, pen);
+        ::MoveToEx(dc, x0 + i, track.top, nullptr);
+        ::LineTo(dc, x0 + i, track.bottom);
+        ::SelectObject(dc, op);
+        ::DeleteObject(pen);
+    }
+
+    ::SelectObject(dc, small);
+    ::SetTextColor(dc, kDim);
+    wchar_t line[160];
+    swprintf(line, 160, L"%zu / %zu  (%d%%)", done, total, static_cast<int>(frac * 100.0));
+    RECT r2{x0, 100, x1, 122};
+    ::DrawTextW(dc, line, -1, &r2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    RECT r3{x0, 122, x1, 144};
+    ::DrawTextW(dc, L"First start takes a while; later starts are quick.", -1, &r3, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    ::SelectObject(dc, old_font);
+    ::DeleteObject(big);
+    ::DeleteObject(small);
+
+    ::BitBlt(wdc, 0, 0, kW, kH, dc, 0, 0, SRCCOPY);
+    ::SelectObject(dc, old_bmp);
+    ::DeleteObject(bmp);
+    ::DeleteDC(dc);
+    ::EndPaint(h, &ps);
+}
+
+LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: Paint(h); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_NCHITTEST: return HTCAPTION;   // drag it anywhere
+    case WM_APP + 1: ::InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_APP + 2: ::DestroyWindow(h); return 0;
+    case WM_DESTROY: ::PostQuitMessage(0); return 0;
+    }
+    return ::DefWindowProcW(h, m, w, l);
+}
+
+void Run() {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = Proc;
+    wc.hInstance = ::GetModuleHandleW(nullptr);
+    wc.hCursor = ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.lpszClassName = L"NxrtShaderSplash";
+    ::RegisterClassW(&wc);
+    RECT o{};
+    if (!g_owner || !::GetWindowRect(g_owner, &o)) {
+        o = {0, 0, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN)};
+    }
+    const int x = o.left + ((o.right - o.left) - kW) / 2, y = o.top + ((o.bottom - o.top) - kH) / 2;
+    HWND h = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"Compiling shaders", WS_POPUP, x, y, kW, kH,
+                               g_owner, nullptr, wc.hInstance, nullptr);
+    if (!h) { g_open.store(false); return; }
+    g_hwnd.store(h);
+    if (g_closing.load()) ::PostMessageW(h, WM_APP + 2, 0, 0);
+    ::ShowWindow(h, SW_SHOWNOACTIVATE);
+    MSG msg;
+    while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        ::TranslateMessage(&msg);
+        ::DispatchMessageW(&msg);
+    }
+    g_hwnd.store(nullptr);
+}
+
+// stage: VideoCore::LoadCallbackStage (2 complete, 5 building pipelines).
+void OnProgress(void*, int stage, size_t value, size_t total) {
+    if (stage == 2) {
+        g_closing.store(true);
+        if (HWND h = g_hwnd.load()) ::PostMessageW(h, WM_APP + 2, 0, 0);
+        return;
+    }
+    if (stage != 5 || total == 0) return;
+    g_done.store(value);
+    g_total.store(total);
+    if (!g_open.exchange(true)) {
+        g_closing.store(false);
+        std::thread(Run).detach();
+    }
+    if (HWND h = g_hwnd.load()) ::PostMessageW(h, WM_APP + 1, 0, 0);
+}
+}  // namespace splash
 }  // namespace
 
 bool available() { return true; }
@@ -186,6 +325,8 @@ bool start(const StartDesc& desc, std::string* error) {
     info.host.unmap_view = UnmapView;
     std::string err;
     ApplyConfiguredSettings();
+    splash::g_owner = static_cast<HWND>(desc.native_window);
+    N2denNvnhle::SetLoadProgress(&splash::OnProgress, nullptr);
     if (!N2denNvnhle::Start(info, &err)) {
         NXLOG_E(kTag, "n2den NVN-HLE failed to start: %s", err.c_str());
         if (error) *error = err;
