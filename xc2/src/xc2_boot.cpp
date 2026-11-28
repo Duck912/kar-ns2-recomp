@@ -419,7 +419,8 @@ static void kar_apply_settings() {
         float r;
         std::memcpy(&r, &shipped_ratio[i], 4);
         float nr = r;
-        if (g_kar_ratio > 0 && i > 0 && r < g_kar_ratio) nr = static_cast<float>(g_kar_ratio);   // steps below: up to it
+        if (g_kar_ratio > 0 && i > 0 && g_kar_native) nr = static_cast<float>(g_kar_ratio);   // native: every step is the share
+        else if (g_kar_ratio > 0 && i > 0 && r < g_kar_ratio) nr = static_cast<float>(g_kar_ratio);   // steps below: up to it
         else if (g_kar_ratio == 0 && g_kar_out4k && !g_kar_native && r < 0.75f) nr = 0.75f;   // DLSS at 4K takes 1920x1080 and up
         else if (g_kar_ratio == 0 && g_kar_out4k && g_kar_native && r < 0.5f) nr = 0.5f;      // (native: 0.5 of 3840x2160)
         uint32_t w;
