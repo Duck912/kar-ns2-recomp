@@ -358,17 +358,6 @@ static void kar_resolve_settings() {
         const double r = g_kar_ratio > 0 ? g_kar_ratio : 0.8;
         g_kar_limit_w = static_cast<uint32_t>(bw * r + 0.5) & ~1u;
         g_kar_limit_h = static_cast<uint32_t>(bh * r + 0.5) & ~1u;
-        // The scene textures were made at the boot limit: a larger scene applies at the next start.
-        static uint32_t boot_w = 0, boot_h = 0;
-        if (!g_kar_booted) {
-            boot_w = g_kar_limit_w;
-            boot_h = g_kar_limit_h;
-        } else if (g_kar_limit_w > boot_w || g_kar_limit_h > boot_h) {
-            g_kar_limit_w = boot_w;
-            g_kar_limit_h = boot_h;
-            g_kar_ratio = static_cast<double>(boot_w) / bw;
-            g_kar_restart = true;
-        }
         NXLOG_I("kar", "native output %ux%u, render scale %s (%.3f, input limit %ux%u)", bw, bh, g_kar_ratio > 0 ? "fixed" : "dynamic",
                 r, g_kar_limit_w, g_kar_limit_h);
         return;
@@ -485,6 +474,22 @@ static void kar_settings_watch() {
         const std::string am = nxrt::config_get_str("am", "resolution", "");
         const std::string q = nxrt::config_get_str("upscale", "render_quality", "console");
         if (am == g_kar_seen_res && q == g_kar_seen_quality) continue;
+        if (g_kar_native) {
+            // The game makes one set of scene textures per resolution step at its DLSS setup and steps between them: a
+            // changed share would draw into textures of another size (nested / black frames). Both the output and the
+            // render scale apply at the next start; the overlay says so.
+            static const std::string boot_res = g_kar_seen_res, boot_q = g_kar_seen_quality;
+            g_kar_seen_res = am;
+            g_kar_seen_quality = q;
+            g_kar_restart = am != boot_res || q != boot_q;
+            char status[160];
+            std::snprintf(status, sizeof status, "%ux%u, scene %ux%u%s%s", g_kar_out_w, g_kar_out_h, g_kar_limit_w, g_kar_limit_h,
+                          g_kar_ratio > 0 ? "" : " dynamic", g_kar_restart ? " (restart)" : "");
+            SetEnvironmentVariableA("NXRT_RENDER_STATUS", status);
+            NXLOG_W("kar", "F1 output %s, render scale %s: %s", am.empty() ? "auto" : am.c_str(), q.c_str(),
+                    g_kar_restart ? "applies at the next start" : "as running");
+            continue;
+        }
         kar_resolve_settings();
         kar_apply_settings();
         NXLOG_W("kar", "F1 settings applied live (output %s, render scale %s)", am.empty() ? "auto" : am.c_str(), q.c_str());

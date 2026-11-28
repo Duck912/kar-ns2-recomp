@@ -1125,7 +1125,7 @@ void tab_graphics_nvnhle() {
                         "card picks what fills in the rest (Console / DLSS = NVIDIA DLSS). A fixed share stays fixed (no dynamic drops); "
                         "Console = the game's own dynamic resolution. Applies at once; the overlay's Render line shows the real size (the "
                         "game draws at most 80% of the output; a larger share than at start applies at the next start).",
-                        &scale, kModeDlssZh, kModeDlssEn, kGameResCount, false)) {
+                        &scale, kModeDlssZh, kModeDlssEn, kGameResCount, native_output())) {
             std::string err;
             if (!config_write("upscale", "render_quality", kRenderQuality[scale].key, &err))
                 NXLOG_W("play", "cannot save [upscale] render_quality to nxrt.ini: %s", err.c_str());
