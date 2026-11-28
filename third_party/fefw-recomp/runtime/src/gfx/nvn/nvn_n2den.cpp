@@ -159,6 +159,22 @@ void ApplyConfiguredSettings() {
         if (!known) NXLOG_W("n2den", "[nvnhle] %s = %s is not one of its values: NVN-HLE's default", m.ini, v.c_str());
     }
     // The DLSS model is read once, from the environment (nvn_dlss.cpp Preset): default K, "default" = the driver's choice
+    // NXRT_NVNHLE_SETTINGS=<key>=<value>[;...]: any NVN-HLE setting by its n2den name (resolution_setup=Res3_2X, ...).
+    if (const char* extra = std::getenv("NXRT_NVNHLE_SETTINGS"); extra && *extra) {
+        std::string all = extra;
+        size_t pos = 0;
+        while (pos <= all.size()) {
+            const size_t end = std::min(all.find(';', pos), all.size());
+            const std::string item = all.substr(pos, end - pos);
+            const size_t eq = item.find('=');
+            if (eq != std::string::npos) {
+                const std::string key = item.substr(0, eq), val = item.substr(eq + 1);
+                const bool ok = N2denNvnhle::SetSetting(key.c_str(), val.c_str());
+                NXLOG_I("n2den", "NVN-HLE setting %s = %s%s", key.c_str(), val.c_str(), ok ? "" : " (refused)");
+            }
+            pos = end + 1;
+        }
+    }
     std::string model = config_get_str("nvnhle", "dlss_model", "K");
     if (!std::getenv("EDEN_NX2_DLSS_PRESET")) _putenv_s("EDEN_NX2_DLSS_PRESET", model == "default" ? "default" : model.substr(0, 1).c_str());
 }

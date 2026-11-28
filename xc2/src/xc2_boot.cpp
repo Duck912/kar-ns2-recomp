@@ -3110,6 +3110,23 @@ int main(int argc, char **argv) {
                 }
             });
         }
+        // The engine's screen-info record (main+0xf344a4: x0 = record, +0x10/+0x14 = width/height): the display buffers the game
+        // presents are sized from it. At the shipped docked 2560x1440 it takes the rodata table's docked entry.
+        nxrt::hook_add_inline(0x7100f344a4ull, [](Ctx* c, uint64_t, void*) {
+            const uint64_t rec = c->x[0];
+            if (!rec || !nxrt::mem::is_mapped(rec + 0x10, 8)) return;
+            uint32_t* wh = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(rec + 0x10));
+            const uint64_t docked = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(0x7105f5bbe8ull));
+            const uint32_t dw = static_cast<uint32_t>(docked), dh = static_cast<uint32_t>(docked >> 32);
+            static std::atomic<int> logged{0};
+            if (logged.fetch_add(1) < 4) NXLOG_I("kar", "screen info record 0x%llx: %ux%u", (unsigned long long)rec, wh[0], wh[1]);
+            if (wh[0] == 2560 && wh[1] == 1440 && (dw != 2560 || dh != 1440)) {
+                NXLOG_W("kar", "screen info %ux%u -> %ux%u", wh[0], wh[1], dw, dh);
+                wh[0] = dw;
+                wh[1] = dh;
+            }
+        });
+
         // The DLSS layer's render-target sizes (main+0x5b74840): each kind's size is logged once; kinds that come out at the
         // shipped docked output (2560x1440) take the rodata table's docked entry instead.
         {

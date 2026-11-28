@@ -68,3 +68,7 @@ inline 7105b647e8   # stp x8, x9, [x10]
 # the 1440p output). Entry: x0 = kind; common exit main+0x5b7540c: x0 = width | height << 32. The final picture is one of them.
 inline 7105b7484c   # mov w8, w0 (x0 = kind)
 inline 7105b7540c   # ldp x29, x30 (x0 = the size)
+
+# The engine's display buffers (the frame the game presents): sized from a screen-info record a global object returns
+# (main+0xf344a0, blr; x0 = record, +0x10 width, +0x14 height = 2560x1440 docked).
+inline 7100f344a4   # ldr w8, [x0, #0x10]
