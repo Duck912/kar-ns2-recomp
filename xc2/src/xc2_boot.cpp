@@ -281,6 +281,127 @@ static uint64_t g_main_base = 0, g_sdk_base = 0, g_rtld_base = 0;
 // offsets from the sdk's .dynsym (ThreadManagerImplByHorizon ctor, VammManager::AllocateAddressRegion/InitializeIfEnabled)
 // and the ctor's own adrp/ldr of the boot parameter pointer; rtld 0x16b0 is the same code as XC2's rtld 0x1470.
 static bool g_game_kar = false;
+// Kirby's output resolution and render scale (F1: Display > Output resolution = [am] resolution, Graphics > Render
+// scale = [upscale] render_quality), decided before NVN-HLE starts and applied to the game's code after it is loaded.
+static bool g_kar_out4k = false;     // 3840x2160 output: native scene, PC DLSS into a 1.5x output, HUD/composite at 4K
+static double g_kar_ratio = 0.0;     // fixed share of the game's 2560x1440 output for the 3D scene (0: dynamic)
+static uint32_t g_kar_limit_w = 2048, g_kar_limit_h = 1152;   // the DLSS layer's input limit (shipped 2048x1152)
+static std::string g_kar_seen_res, g_kar_seen_quality;           // the F1 values the state above was resolved from
+
+// [am] resolution / [upscale] render_quality -> output, fixed share of the game's 2560x1440, input limit.
+static void kar_resolve_settings() {
+    const std::string am = nxrt::config_get_str("am", "resolution", "");
+    const std::string q = nxrt::config_get_str("upscale", "render_quality", "console");
+    g_kar_seen_res = am;
+    g_kar_seen_quality = q;
+    uint32_t out_h = 0;
+    const size_t x = am.find_first_of("xX");
+    if (x != std::string::npos) out_h = static_cast<uint32_t>(std::strtoul(am.c_str() + x + 1, nullptr, 10));
+    if (out_h == 0) {   // unset = Auto: the monitor the game's window is on (else the primary one); 4K or larger -> 4K
+        struct Find { DWORD pid; HWND hwnd; } f{GetCurrentProcessId(), nullptr};
+        EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
+            auto* s = reinterpret_cast<Find*>(lp);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hw, &pid);
+            if (pid != s->pid || !IsWindowVisible(hw) || GetWindow(hw, GW_OWNER) != nullptr) return TRUE;
+            s->hwnd = hw;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&f));
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        const HMONITOR mon = f.hwnd ? MonitorFromWindow(f.hwnd, MONITOR_DEFAULTTOPRIMARY) : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        const uint32_t mh = mon && GetMonitorInfoW(mon, &mi) ? static_cast<uint32_t>(mi.rcMonitor.bottom - mi.rcMonitor.top) : 0;
+        out_h = mh >= 2160 ? 2160 : 1440;
+    }
+    g_kar_out4k = out_h >= 2160;
+    double share = 0.0;
+    if (q == "native") share = 1.0;
+    else if (q == "quality") share = 2.0 / 3.0;
+    else if (q == "balanced") share = 0.58;
+    else if (q == "performance") share = 0.5;
+    else if (q == "ultra_performance") share = 1.0 / 3.0;
+    g_kar_ratio = share * (g_kar_out4k ? 1.5 : 1.0);
+    // The game's DLSS layer picks one of its quality modes (1.0, 0.8, 0.667, ...) from the scene/output ratio; above 0.8 it
+    // takes 1.0, runs no upscale (only anti-aliasing at full size) and nothing writes a 4K output: on a 4K output the
+    // scene is at most 0.8 of 2560x1440 (2048x1152, 53% of 4K: Quality, Balanced and DLAA all land there).
+    if (g_kar_out4k && g_kar_ratio > 0.8) g_kar_ratio = 0.8;
+    g_kar_limit_w = 2048;
+    g_kar_limit_h = 1152;
+    // A fixed share is the input limit itself: the table's top entry (1.0) stays, and every step is clamped to the size.
+    if (g_kar_ratio > 0) {
+        g_kar_limit_w = (std::min<uint32_t>)(static_cast<uint32_t>(2560.0 * g_kar_ratio + 0.5), 2560);
+        g_kar_limit_h = (std::min<uint32_t>)(static_cast<uint32_t>(1440.0 * g_kar_ratio + 0.5), 1440);
+    }
+    NXLOG_I("kar", "output %s, render scale %s (%.3f of 2560x1440, input limit %ux%u)", g_kar_out4k ? "3840x2160" : "2560x1440",
+            g_kar_ratio > 0 ? "fixed" : "dynamic", g_kar_ratio, g_kar_limit_w, g_kar_limit_h);
+}
+
+// Writes the resolved state into the loaded game: the DLSS layer's quality ratio table (main+0x5f5bc00, 7 floats the
+// dynamic resolution steps through) and its input limit (five copies, dynimm sites in kar/sites, read each time they run),
+// from the shipped values kept on the first call; and the 4K output switch NVN-HLE reads at every upscale.
+static void kar_apply_settings() {
+    static constexpr uint64_t kRatios = 0x7105f5bc00ull;
+    static constexpr uint32_t kLimitSites[] = {
+        0x5b64860, 0x5b64864, 0x5b64868, 0x5b64870, 0x5b64878, 0x5b64880, 0x5b64888, 0x5b64890,
+        0x5b64b48, 0x5b64b50, 0x5b64b60, 0x5b64b68, 0x5b64d14, 0x5b64f08, 0x5b64f10, 0x5b64f14, 0x5b64f1c, 0x5b64f20,
+        0x5b64ff4, 0x5b64ffc, 0x5b65000, 0x5b65008, 0x5b6500c, 0x5b651c0, 0x5b651c8, 0x5b651cc, 0x5b651d4, 0x5b651d8};
+    static uint32_t shipped_ratio[7];
+    static uint32_t shipped_limit[sizeof(kLimitSites) / sizeof(kLimitSites[0])];
+    static bool kept = false;
+    auto read_word = [](uint64_t a) { return *reinterpret_cast<const volatile uint32_t*>(static_cast<uintptr_t>(a)); };
+    auto write_word = [](uint64_t a, uint32_t v) {
+        void* const hp = reinterpret_cast<void*>(static_cast<uintptr_t>(a));
+        DWORD prot = 0;
+        const BOOL unprot = VirtualProtect(hp, 4, PAGE_READWRITE, &prot);
+        *reinterpret_cast<volatile uint32_t*>(hp) = v;
+        if (unprot) VirtualProtect(hp, 4, prot, &prot);
+    };
+    if (!kept) {
+        for (int i = 0; i < 7; ++i) shipped_ratio[i] = read_word(kRatios + 4 * i);
+        for (size_t i = 0; i < std::size(kLimitSites); ++i) shipped_limit[i] = read_word(0x7100000000ull + kLimitSites[i]);
+        kept = true;
+    }
+    for (int i = 0; i < 7; ++i) {
+        float r;
+        std::memcpy(&r, &shipped_ratio[i], 4);
+        float nr = r;
+        if (g_kar_ratio > 0 && i > 0 && r < g_kar_ratio) nr = static_cast<float>(g_kar_ratio);   // steps below: up to it
+        else if (g_kar_ratio == 0 && g_kar_out4k && r < 0.75f) nr = 0.75f;   // DLSS at 4K takes 1920x1080 and up
+        uint32_t w;
+        std::memcpy(&w, &nr, 4);
+        if (read_word(kRatios + 4 * i) != w) write_word(kRatios + 4 * i, w);
+    }
+    const uint32_t pixels4k = (g_kar_limit_w * g_kar_limit_h + 4095) / 4096;
+    for (size_t i = 0; i < std::size(kLimitSites); ++i) {
+        const uint32_t o = shipped_limit[i];
+        uint32_t n = o;
+        if ((o & 0x7f800000) == 0x52800000) {   // movz: 2048 / 1152
+            const uint32_t imm = (o >> 5) & 0xffff;
+            const uint32_t v = imm == 0x800 ? g_kar_limit_w : imm == 0x480 ? g_kar_limit_h : imm;
+            n = (o & ~(0xffffu << 5)) | (v << 5);
+        } else {                                  // cmp wN, #imm{, lsl #12}
+            const uint32_t imm = (o >> 10) & 0xfff, sh = (o >> 22) & 1;
+            const uint32_t v = sh ? (imm == 0x240 ? pixels4k : imm) : imm == 0x800 ? g_kar_limit_w : imm == 0x480 ? g_kar_limit_h : imm;
+            n = (o & ~(0xfffu << 10)) | ((v & 0xfff) << 10);
+        }
+        const uint64_t a = 0x7100000000ull + kLimitSites[i];
+        if (read_word(a) != n) write_word(a, n);
+    }
+    SetEnvironmentVariableA("EDEN_NX2_RESCALE_OUTPUT", g_kar_out4k ? "1" : "0");
+}
+
+// Twice a second: an F1 change of the output resolution or the render scale is applied at once.
+static void kar_settings_watch() {
+    for (;;) {
+        Sleep(500);
+        const std::string am = nxrt::config_get_str("am", "resolution", "");
+        const std::string q = nxrt::config_get_str("upscale", "render_quality", "console");
+        if (am == g_kar_seen_res && q == g_kar_seen_quality) continue;
+        kar_resolve_settings();
+        kar_apply_settings();
+        NXLOG_W("kar", "F1 settings applied live (output %s, render scale %s)", am.empty() ? "auto" : am.c_str(), q.c_str());
+    }
+}
 struct LoaderFixups { uint64_t tm_ctor, bootparam_slot, vamm_alloc, vamm_init, rtld_helper; };
 static constexpr LoaderFixups kXc2Fixups{0x170030, 0xe75408, 0x16dcc0, 0x16daa0, 0x1470};
 static constexpr LoaderFixups kKarFixups{0x1502a4, 0xde1c48, 0x14e0a0, 0x14de9c, 0x16b0};
@@ -2994,6 +3115,23 @@ int main(int argc, char **argv) {
         title_default("display_version", "1.3.3");
         title_default("save_owner_id", "0x040077201BE50000");
         nxrt::services::profile_reload();
+
+        // Output resolution and render scale (F1): resolved now for NVN-HLE's start, applied to the game's code once it is
+        // loaded and again whenever the F1 menu changes them (kar_settings_watch).
+        kar_resolve_settings();
+        auto env_default = [](const char* key, const char* value) {   // this CRT and the Windows block (NVN-HLE reads that)
+            if (!std::getenv(key)) {
+                _putenv_s(key, value);
+                SetEnvironmentVariableA(key, value);
+            }
+        };
+        env_default("NXRT_RENDER_SCALE_CARD", "1");
+        // Always the 1.5x factor in the after-upscale mode, so the 4K output can be switched while the game runs: with the
+        // output switch off nothing is scaled (the game's own 2560x1440).
+        env_default("NXRT_NVNHLE_SETTINGS", "resolution_setup=Res3_2X");
+        env_default("EDEN_NX2_RESCALE_AFTER_UPSCALE", "1");
+        env_default("EDEN_NX2_RESCALE_BLIT_NEAREST", "1");
+        SetEnvironmentVariableA("EDEN_NX2_RESCALE_OUTPUT", g_kar_out4k ? "1" : "0");
     }
     if (game_xcde) {
         // The registered game module is XC2's, and with it its title facts. XC:DE's own, from its Switch 2 program's
@@ -3156,6 +3294,9 @@ int main(int argc, char **argv) {
                 c->x[9] = nh;
             });
         }
+        // Output resolution / render scale: applied now (before the game runs) and live on every F1 change.
+        kar_apply_settings();
+        std::thread(kar_settings_watch).detach();
         // Experiments: KAR_POKE=<main offset hex>=<u32 hex>[,...] writes into main's loaded image before the game runs
         // (the engine's static settings, e.g. EngineData's screen size at main+0x91d2f98).
         if (const char* pk = std::getenv("KAR_POKE"); pk && *pk) {

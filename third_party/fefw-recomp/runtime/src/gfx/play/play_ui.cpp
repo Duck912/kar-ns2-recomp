@@ -1090,6 +1090,27 @@ void tab_graphics_nvnhle() {
                     &model, kModelZh, kModelEn, 5, true)) {
         nvnhle_save("dlss_model", kModelKeys[model]);
     }
+    // The 3D render scale for games whose boot code applies [upscale] render_quality under NVN-HLE (Kirby Air Riders: the
+    // game's dynamic-resolution ratio table and input limits, relative to the output resolution on the Display page).
+    if (const char* rs = std::getenv("NXRT_RENDER_SCALE_CARD"); rs && rs[0] == '1') {
+        static int scale = [] {
+            const std::string q = config_get_str("upscale", "render_quality", "console");
+            for (int i = 0; i < kRenderQualityCount; ++i)
+                if (q == kRenderQuality[i].key) return i;
+            return kRenderQualityCount - 1;
+        }();
+        if (card_choice("nh_render_scale", "渲染比例", "Render scale",
+                        "3D 场景的渲染分辨率占输出分辨率（「显示」页）的比例，其余由 DLSS 补足。固定比例不再动态降低；主机原版 = 游戏自己的动态分辨率。重启后生效。",
+                        "The 3D scene's render size as a share of the output resolution (Display page); DLSS fills in the rest. A fixed "
+                        "share stays fixed (no dynamic drops); Console = the game's own dynamic resolution. Applies at the next start.",
+                        &scale, kModeDlssZh, kModeDlssEn, kGameResCount, true)) {
+            std::string err;
+            if (!config_write("upscale", "render_quality", kRenderQuality[scale].key, &err))
+                NXLOG_W("play", "cannot save [upscale] render_quality to nxrt.ini: %s", err.c_str());
+            else
+                NXLOG_I("play", "[upscale] render_quality -> %s saved to nxrt.ini (next start)", kRenderQuality[scale].key);
+        }
+    }
     if (card_choice("nh_filter", "窗口缩放", "Window scaler",
                     "游戏画面与窗口大小不同时使用的缩放方式（实时生效）。",
                     "How the game's picture is fitted to the window when their sizes differ (applies live).",
