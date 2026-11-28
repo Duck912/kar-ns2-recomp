@@ -728,6 +728,28 @@ bool granule_free(uint64_t g) {   // nothing of the host's (or another window's)
     if (!VirtualQuery(reinterpret_cast<void*>(g), &mi, sizeof mi)) return false;
     return mi.State == MEM_FREE && reinterpret_cast<uint64_t>(mi.BaseAddress) + mi.RegionSize >= g + kGranule;
 }
+
+// ---- write-watch runs ---------------------------------------------------------------------------------------------------
+// The granules one MapPhysicalMemory call reserves next to each other are ONE host reservation (a "run"), not one per 64 KiB:
+// GetWriteWatch takes a range inside one reservation, so a write tracker over a run needs one call where it needed one per granule
+// (the NVN-HLE embed's pool mirrors poll every granule of the game's pools, ~10k granules for Kirby: 1.5M calls a second). A
+// granule of a run that the guest unmaps is decommitted and stays reserved until the run's last granule goes, then the run is
+// released as a whole. [memory] vamm_ww_runs (NXRT_MEMORY_VAMM_WW_RUNS; default off): 1 = one reservation per stretch (with the NVN-HLE write-watch tracker).
+struct WwRun {
+    uint64_t size = 0;    // bytes, whole granules
+    uint64_t live = 0;    // granules of it in g_phys
+};
+std::map<uint64_t, WwRun> g_runs;            // run base -> run
+std::map<uint64_t, uint64_t> g_run_of;       // granule base -> its run's base (granules of runs only)
+bool ww_runs_on() {
+    static const bool on = config_get_bool("memory", "vamm_ww_runs", false);   // opt-in: NXRT_MEMORY_VAMM_WW_RUNS=1
+    return on;
+}
+// The run that holds granule g, or 0.
+uint64_t run_of(uint64_t g) {
+    auto it = g_run_of.find(g);
+    return it == g_run_of.end() ? 0 : it->second;
+}
 GaugeHook gauge_physical_bytes("mem.physical_bytes", [] {   // MapPhysicalMemory pages mapped now
     std::lock_guard lk(g_mu);
     return static_cast<int64_t>(g_phys_pages * mem::kPage);
@@ -756,7 +778,7 @@ void map_physical_memory(::Ctx* c) {
         auto it = g_phys.find(g);
         const uint16_t add = static_cast<uint16_t>(want & ~(it == g_phys.end() ? 0 : it->second));
         if (!add) continue;
-        bool ok = it != g_phys.end() || granule_free(g);
+        bool ok = it != g_phys.end() || run_of(g) != 0 || granule_free(g);
         uint64_t busy_page = g;
         for (uint64_t i = 0; ok && i < kGranulePages; ++i) {
             const uint64_t page = g + i * mem::kPage;
@@ -769,7 +791,7 @@ void map_physical_memory(::Ctx* c) {
             // Name what is in the way. "range holds other memory" alone cannot tell our own earlier VAMM setup from a
             // mapping the guest really made there: the title runs the allocator setup twice, 60 GiB each (HANDOVER
             // 90.5c/90.8), and on 2026-11-19 11:00 the title died at 5.4 s on 0x22d5800000 before the first frame.
-            const bool host_busy = it == g_phys.end() && !granule_free(g);
+            const bool host_busy = it == g_phys.end() && run_of(g) == 0 && !granule_free(g);
             if (host_busy) {
                 MEMORY_BASIC_INFORMATION mbi{};
                 if (VirtualQuery(reinterpret_cast<const void*>(busy_page), &mbi, sizeof mbi) == sizeof mbi) {
@@ -803,9 +825,33 @@ void map_physical_memory(::Ctx* c) {
             return;
         }
     }
+    if (ww_runs_on()) {
+        // Consecutive granules this call needs a new reservation for: one reservation per stretch (write-watch runs, above).
+        const uint64_t g_end = (end + kGranule - 1) & ~(kGranule - 1);
+        for (uint64_t g = addr & ~(kGranule - 1); g < g_end;) {
+            if (g_phys.count(g) || run_of(g)) { g += kGranule; continue; }
+            uint64_t e = g + kGranule;
+            while (e < g_end && !g_phys.count(e) && !run_of(e)) e += kGranule;
+            if (e - g > kGranule) {
+                if (VirtualAlloc(reinterpret_cast<void*>(g), static_cast<SIZE_T>(e - g), MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE) ==
+                    reinterpret_cast<void*>(g)) {
+                    g_runs[g] = WwRun{e - g, 0};
+                    for (uint64_t x = g; x < e; x += kGranule) g_run_of[x] = g;
+                } else {
+                    NXLOG_W(kTag, "MapPhysicalMemory: one reservation for %llx+%llx failed (error %lu): per granule", U(g), U(e - g),
+                            static_cast<unsigned long>(GetLastError()));
+                }
+            }
+            g = e;
+        }
+    }
     for (uint64_t g = addr & ~(kGranule - 1); g < end; g += kGranule) {
         const uint16_t want = page_bits(g, addr, end);
         auto it = g_phys.find(g);
+        if (it == g_phys.end() && run_of(g) != 0) {   // reserved by its run: commit only
+            ++g_runs[run_of(g)].live;
+            it = g_phys.emplace(g, uint16_t{0}).first;
+        }
         if (it == g_phys.end()) {
             // MEM_WRITE_WATCH: the write tracker reads which pages the CPU wrote (GetWriteWatch) instead of making them read-only; a
             // protection change under a live GPU import of these pages hung the NVIDIA GPU once the CPU and GPU overlapped (write_watch.cpp)
@@ -877,8 +923,22 @@ void unmap_physical_memory(::Ctx* c) {
         it->second = static_cast<uint16_t>(it->second & ~drop);
         g_phys_pages -= static_cast<uint64_t>(std::popcount(drop));
         if (it->second == 0) {
-            if (defer) release_later(g);   // the host reservation goes on the release thread
-            else VirtualFree(reinterpret_cast<void*>(g), 0, MEM_RELEASE);
+            if (const uint64_t rb = run_of(g)) {
+                // part of a run: decommit; the reservation goes with the run's last granule
+                VirtualFree(reinterpret_cast<void*>(g), static_cast<SIZE_T>(kGranule), MEM_DECOMMIT);
+                WwRun& run = g_runs[rb];
+                if (run.live > 0) --run.live;
+                if (run.live == 0) {
+                    for (uint64_t x = rb; x < rb + run.size; x += kGranule) g_run_of.erase(x);
+                    g_runs.erase(rb);
+                    if (defer) release_later(rb);
+                    else VirtualFree(reinterpret_cast<void*>(rb), 0, MEM_RELEASE);
+                }
+            } else if (defer) {
+                release_later(g);   // the host reservation goes on the release thread
+            } else {
+                VirtualFree(reinterpret_cast<void*>(g), 0, MEM_RELEASE);
+            }
             mem::vm_set(g, kGranule, mem::kMemFree, 0);   // the granule's other pages were free already
             g_phys.erase(it);
             continue;

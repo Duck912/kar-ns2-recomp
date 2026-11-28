@@ -71,14 +71,14 @@ HostFiber* create_host_fiber(HostFiber* self) {
 // 2 running; SwitchToFiber aborts unless the target is 1), +0x28 entry, +0x30 arg, +0x38/+0x40 stack, +0x48 size. Games read
 // these inline (GetCurrentFiber is a three-instruction load), so the host replacement must keep them as the SDK does.
 uint64_t guest_thread_type(const Ctx* c) {
-    if (!c || !c->tpidrro || !mem::is_mapped(c->tpidrro + 0x1f8, 8)) return 0;
+    if (!c || !c->tpidrro || !mem::is_mapped_fast(c->tpidrro + 0x1f8, 8)) return 0;
     const uint64_t tt = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(c->tpidrro + 0x1f8));
-    return (tt && mem::is_mapped(tt + 0x70, 16)) ? tt : 0;
+    return (tt && mem::is_mapped_fast(tt + 0x70, 16)) ? tt : 0;
 }
 uint64_t rd_guest64(uint64_t a) { return *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(a)); }
 void wr_guest64(uint64_t a, uint64_t v) { *reinterpret_cast<volatile uint64_t*>(static_cast<uintptr_t>(a)) = v; }
 void set_fiber_state(uint64_t fiber, uint8_t s) {
-    if (fiber && (fiber >> 48) == 0 && mem::is_mapped(fiber + 0x20, 1))
+    if (fiber && (fiber >> 48) == 0 && mem::is_mapped_fast(fiber + 0x20, 1))
         *reinterpret_cast<volatile uint8_t*>(static_cast<uintptr_t>(fiber + 0x20)) = s;
 }
 
@@ -173,7 +173,7 @@ void hle_initialize_fiber(Ctx* c) {
     f->ctx.x[30] = 0;
     f->ctx.ex_addr = ~0ull;
     create_host_fiber(f);
-    if (guest && mem::is_mapped(guest, 0x50)) {      // the FiberType fields nn::os::InitializeFiber writes
+    if (guest && mem::is_mapped_fast(guest, 0x50)) {      // the FiberType fields nn::os::InitializeFiber writes
         wr_guest64(guest + 0x48, size);
         wr_guest64(guest + 0x28, fn);
         wr_guest64(guest + 0x30, arg);

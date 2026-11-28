@@ -50,7 +50,9 @@
 #include "nxrt/platform.h"
 #include "nxrt/play.h"
 
+#include <map>
 #include <memory>
+#include <mutex>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -478,6 +480,46 @@ static void kar_apply_settings() {
 // Races stay near 60-65 for now: their GPU frame is bound by reads of guest memory over PCIe (no VRAM mirrors in the recomp yet).
 // Applied at start and live from F1.
 static std::string g_kar_seen_fps = "\x01";
+static std::atomic<int> g_kar_fps_target{60};
+
+// The game's own frame limiter, f_7100fb22fc (main+0xfb22fc): a settings object (from f_7100ef7820, held in x21) gives the target rate
+// (double at +0x10, or +0x18 when the byte at +0x23 is set) clamped to [+0x8, +0x0]; it sleeps (nn::os::SleepThread, returning to
+// main+0xfb2470) until 1/rate has passed since the last frame and stores the real frame time as the game's delta. Races are held at 60
+// by it (title screens are not). With [kar] fps above 60 the target and the upper clamp of that object are raised to the F1 rate at
+// the limiter's sleep; at 60 the game's own values come back.
+struct KarLimiterSaved { double hi, f10, f18; };
+static std::mutex g_kar_lim_mu;
+static std::map<uint64_t, KarLimiterSaved> g_kar_lim_saved;
+static uint64_t g_kar_sleep_orig = 0;
+static void kar_sleep_thread(::Ctx* c) {
+    if (g_main_base && c->x[30] == g_main_base + 0xfb2470 && c->x[21] && nxrt::mem::is_mapped_fast(c->x[21], 0x28)) {
+        double* o = reinterpret_cast<double*>(static_cast<uintptr_t>(c->x[21]));
+        const int t = g_kar_fps_target.load(std::memory_order_relaxed);
+        std::lock_guard lk(g_kar_lim_mu);
+        auto it = g_kar_lim_saved.find(c->x[21]);
+        if (t > 60) {
+            if (it == g_kar_lim_saved.end()) {
+                it = g_kar_lim_saved.emplace(c->x[21], KarLimiterSaved{o[0], o[2], o[3]}).first;
+                NXLOG_W("kar", "frame limiter object %llx: max %.1f, rates %.1f / %.1f -> %d fps", static_cast<unsigned long long>(c->x[21]),
+                        o[0], o[2], o[3], t);
+            }
+            const double td = static_cast<double>(t);
+            if (o[0] < td) o[0] = td;
+            if (it->second.f10 > 0.0) o[2] = td;
+            if (it->second.f18 > 0.0) o[3] = td;
+        } else if (it != g_kar_lim_saved.end()) {
+            o[0] = it->second.hi;
+            o[2] = it->second.f10;
+            o[3] = it->second.f18;
+            g_kar_lim_saved.erase(it);
+        }
+    }
+    if (!g_kar_sleep_orig) g_kar_sleep_orig = nxrt::module_find_symbol("_ZN2nn2os11SleepThreadENS_8TimeSpanE");
+    const uint64_t lr = c->x[30], fn = c->fn;
+    nxrt::dispatch_call(c, g_kar_sleep_orig);
+    c->x[30] = lr;
+    c->fn = fn;
+}
 static int kar_fps_target(const std::string& v) {
     if (v == "display") {
         DEVMODEA dm{};
@@ -493,6 +535,7 @@ static void kar_apply_fps() {
     if (v == g_kar_seen_fps) return;
     g_kar_seen_fps = v;
     const int hz = (std::min)(kar_fps_target(v), 240);
+    g_kar_fps_target.store(hz, std::memory_order_relaxed);
     if (hz <= 60) {
         nxrt::services::viapi::set_display_vsync_hz(0.0);   // the configured 60
         nxrt::services::viapi::set_vsync_keep_pending(false);
@@ -4023,6 +4066,11 @@ int main(int argc, char **argv) {
     // XC2_301_OPUS=1: the hardware Opus decoder replaced by the SDK's own software one (x2_opus301.cpp, HANDOVER 90).
     if (!game_kar && std::getenv("XC2_301_OPUS")) xc2_opus301_install();
     if (game_kar) kar_opus_install();
+    if (game_kar) {   // the game's frame limiter follows [kar] fps (kar_sleep_thread)
+        const char* sym = "_ZN2nn2os11SleepThreadENS_8TimeSpanE";
+        nxrt::hle_register(sym, kar_sleep_thread);
+        nxrt::module_override_symbol(sym);
+    }
     if (!game_kar && std::getenv("XC2_301_AUDIO")) xc2_audio301_install();
     // The game reaches NVN only through `nvnBootstrapLoader` (an sdk export): force it to the host NVN shell.
     nxrt::module_override_symbol("nvnBootstrapLoader");

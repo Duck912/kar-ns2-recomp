@@ -619,6 +619,21 @@ uint64_t alloc_kernel(uint64_t size, uint64_t align) {
     return a;
 }
 
+bool is_mapped_fast(uint64_t addr, uint64_t size) {
+    // The kernel region (TLS blocks and the fiber records next to them) is a bump allocation, committed read-write as it grows and
+    // never given back while the guest runs: the fiber switch asks about it thousands of times a second (a VirtualQuery each).
+    const uint64_t end = addr + size;
+    if (addr >= kKernelBase && end >= addr) {
+        const uint64_t top = reinterpret_cast<const volatile uint64_t&>(g_kernel_next);
+        if (end <= top) return true;
+    }
+    const VmInfo b = vm_query(addr);
+    if (b.state != kMemFree && b.state != kMemInaccessible && b.state != kMemIo && b.state != kMemHeap && (b.perm & 1) != 0 &&
+        addr >= b.addr && end <= b.addr + b.size && end >= addr)
+        return true;
+    return is_mapped(addr, size);
+}
+
 bool is_mapped(uint64_t addr, uint64_t size) {
     uint64_t start = 0, end = 0;
     if (!page_span(addr, size, &start, &end)) return false;
