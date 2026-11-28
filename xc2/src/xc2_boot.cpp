@@ -296,6 +296,15 @@ static bool g_kar_native = true;
 static uint32_t g_kar_out_w = 2560, g_kar_out_h = 1440;   // the output size this run composes at
 static bool g_kar_booted = false;                          // the output above is in use (kar_apply_settings ran)
 static bool g_kar_restart = false;                         // F1 asked for another output size: next start
+// The F1 render scale's name for the overlay's Render line.
+static const char* kar_mode_name(const std::string& q) {
+    if (q == "native") return "Native";
+    if (q == "quality") return "Quality";
+    if (q == "balanced") return "Balanced";
+    if (q == "performance") return "Performance";
+    if (q == "ultra_performance") return "Ultra Performance";
+    return "Console";
+}
 
 // [am] resolution / [upscale] render_quality -> output, fixed share of the game's 2560x1440, input limit.
 static void kar_resolve_settings() {
@@ -446,12 +455,7 @@ static void kar_apply_settings() {
         g_kar_booted = true;
         SetEnvironmentVariableA("EDEN_NX2_RESCALE_OUTPUT", "0");
         char status[160];
-        const char* restart = g_kar_restart ? " (restart)" : "";
-        if (g_kar_ratio > 0)
-            std::snprintf(status, sizeof status, "%ux%u, scene %ux%u%s%s", g_kar_out_w, g_kar_out_h, g_kar_limit_w, g_kar_limit_h,
-                          g_kar_capped ? " max" : "", restart);
-        else
-            std::snprintf(status, sizeof status, "%ux%u, scene dynamic%s", g_kar_out_w, g_kar_out_h, restart);
+        std::snprintf(status, sizeof status, "%s", kar_mode_name(g_kar_seen_quality));
         SetEnvironmentVariableA("NXRT_RENDER_STATUS", status);
         return;
     }
@@ -483,8 +487,10 @@ static void kar_settings_watch() {
             g_kar_seen_quality = q;
             g_kar_restart = am != boot_res || q != boot_q;
             char status[160];
-            std::snprintf(status, sizeof status, "%ux%u, scene %ux%u%s%s", g_kar_out_w, g_kar_out_h, g_kar_limit_w, g_kar_limit_h,
-                          g_kar_ratio > 0 ? "" : " dynamic", g_kar_restart ? " (restart)" : "");
+            if (q != boot_q)
+                std::snprintf(status, sizeof status, "%s (%s after restart)", kar_mode_name(boot_q), kar_mode_name(q));
+            else
+                std::snprintf(status, sizeof status, "%s%s", kar_mode_name(boot_q), am != boot_res ? " (restart)" : "");
             SetEnvironmentVariableA("NXRT_RENDER_STATUS", status);
             NXLOG_W("kar", "F1 output %s, render scale %s: %s", am.empty() ? "auto" : am.c_str(), q.c_str(),
                     g_kar_restart ? "applies at the next start" : "as running");
