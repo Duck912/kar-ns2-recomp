@@ -31,7 +31,7 @@ void notify_cpu_write(uint64_t address, uint64_t size);
 // Draws `overlay` (made with Context::foreign) over every frame n2den presents, after its upscaler; null: none.
 void set_overlay(gfx::Overlay* overlay);
 // NVN-HLE's own settings by key and value name ("nvn_upscaler" = "Dlss"; embed.h SetSetting). start() applies the
-// player's [nvnhle] choices from nxrt.ini first: upscaler, dlss_model, window_filter, vsync.
+// player's [nvnhle] choices from nxrt.ini first: upscaler (console | dlss | fsr3 | fsr1 | off), dlss_model, window_filter, vsync.
 bool set_setting(const char* key, const char* value);
 std::string get_setting(const char* key);
 // A PNG of the game's picture (no overlay) at the window's size, written on a library thread. False while one is pending.

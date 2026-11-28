@@ -156,14 +156,14 @@ uint64_t MappingGeneration(void*) { return mem::vm_generation() + mem::heap_epoc
 // The player's NVN-HLE choices ([nvnhle] in nxrt.ini, written by the settings page), set before Start reads them.
 void ApplyConfiguredSettings() {
     struct Map { const char* ini; const char* setting; const char* fallback; const char* const* from; const char* const* to; int n; };
-    static const char* const kUpFrom[] = {"console", "dlss", "fsr1", "off"};
-    static const char* const kUpTo[] = {"Auto", "Dlss", "Fsr1", "Copy"};
+    static const char* const kUpFrom[] = {"console", "dlss", "fsr3", "fsr1", "off"};
+    static const char* const kUpTo[] = {"Auto", "Dlss", "Fsr3", "Fsr1", "Copy"};
     static const char* const kFilterFrom[] = {"bilinear", "bicubic", "lanczos", "fsr", "sgsr", "area"};
     static const char* const kFilterTo[] = {"Bilinear", "Bicubic", "Lanczos", "Fsr", "Sgsr", "Area"};
     static const char* const kVsyncFrom[] = {"mailbox", "fifo", "immediate"};
     static const char* const kVsyncTo[] = {"Mailbox", "Fifo", "Immediate"};
     static const Map kMaps[] = {
-        {"upscaler", "nvn_upscaler", "console", kUpFrom, kUpTo, 4},
+        {"upscaler", "nvn_upscaler", "console", kUpFrom, kUpTo, 5},
         {"window_filter", "scaling_filter", "bilinear", kFilterFrom, kFilterTo, 6},
         {"vsync", "use_vsync", "mailbox", kVsyncFrom, kVsyncTo, 3},
     };

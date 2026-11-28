@@ -1616,9 +1616,11 @@ void Overlay::Impl::draw_perf_hud(const FrameInfo& f, double now_s) {
         const char* model = std::getenv("EDEN_NX2_DLSS_PRESET");
         draw_kv(y, cAmber, "Renderer", "NVN-HLE (Vulkan)"); y += line_h;
         const char* up_name = up == "Auto" ? (zh ? "主机原版 (游戏 DLSS)" : "Console (game DLSS)") : up == "Dlss" ? (zh ? "DLSS (全部替换)" : "DLSS (all upscalers)")
-                            : up == "Fsr1" ? "FSR 1" : up == "Copy" ? (zh ? "关闭 (双线性)" : "Off (bilinear)") : up.c_str();
+                            : up == "Fsr3" ? "FSR 3.1" : up == "Fsr1" ? "FSR 1" : up == "Copy" ? (zh ? "关闭 (双线性)" : "Off (bilinear)") : up.c_str();
         draw_kv(y, cAmber, zh ? "超分器" : "Upscaler", up_name); y += line_h;
-        draw_kv(y, cAmber, zh ? "DLSS 模型" : "DLSS model", model && *model ? model : "K"); y += line_h;
+        if (up == "Auto" || up == "Dlss") {   // only DLSS has a model
+            draw_kv(y, cAmber, zh ? "DLSS 模型" : "DLSS model", model && *model ? model : "K"); y += line_h;
+        }
         draw_kv(y, cAmber, zh ? "窗口缩放" : "Window scaler", win.c_str()); y += line_h + sec_gap;
     } else {
     std::snprintf(buf1, sizeof buf1, "%.2f ms", perf.gpu_prep_ms);
@@ -1657,7 +1659,7 @@ void Overlay::Impl::draw_perf_hud(const FrameInfo& f, double now_s) {
     const nvn::DlssLiveInfo dli = nvn::dlss_live_info();
     const bool is_1to1 = (scn_w == game_w && scn_h == game_h);
     if (ctx.foreign) {
-        // NVN-HLE replaces the game's DLSS with NVIDIA DLSS when Streamline is beside the exe, else with FSR 1
+        // NVN-HLE replaces the game's DLSS with NVIDIA DLSS when Streamline is beside the exe, else with AMD FSR 3.1
         static const bool have_sl = [] {
             char path[MAX_PATH] = {};
             GetModuleFileNameA(nullptr, path, MAX_PATH);
@@ -1666,7 +1668,8 @@ void Overlay::Impl::draw_perf_hud(const FrameInfo& f, double now_s) {
             return GetFileAttributesA((dir + "user\\streamline\\sl.interposer.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
         }();
         const std::string up = nvn::n2den::get_setting("nvn_upscaler");
-        const char* scl = up == "Fsr1" ? "FSR 1" : up == "Copy" ? "bilinear" : have_sl ? "NVIDIA DLSS" : (zh ? "FSR 1 (无 Streamline)" : "FSR 1 (no Streamline)");
+        const char* scl = up == "Fsr3" ? "AMD FSR 3.1" : up == "Fsr1" ? "FSR 1" : up == "Copy" ? "bilinear" : have_sl ? "NVIDIA DLSS"
+                        : (zh ? "AMD FSR 3.1 (无 Streamline)" : "AMD FSR 3.1 (no Streamline)");
         draw_kv(y, cCyan, zh ? "超分 / 缩放" : "Scaling", scl); y += line_h;
         if (has_render_status) { draw_kv(y, cCyan, zh ? "渲染" : "Render", render_status); y += line_h; }
     } else {

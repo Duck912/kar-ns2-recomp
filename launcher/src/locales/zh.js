@@ -51,6 +51,7 @@ export const zh = {
     'wiz.opt.up.text': '游戏自带超分的输出由谁绘制。',
     'wiz.opt.up.console': '主机原版（游戏自带 DLSS）',
     'wiz.opt.up.dlss': 'DLSS（替换全部超分）',
+    'wiz.opt.up.fsr3': 'AMD FSR 3.1（任意显卡）',
     'wiz.opt.up.fsr1': 'AMD FSR 1',
     'wiz.opt.up.off': '关闭（双线性）',
     'wiz.opt.model.title': 'DLSS 模型',
@@ -284,9 +285,10 @@ export const zh = {
 
     // 分组
     'settings.nhUpscaler.label': '超分器',
-    'settings.nhUpscaler.hint': '游戏自带超分的输出由谁绘制。主机原版：游戏自己的 DLSS 调用在真正的 NVIDIA DLSS 上运行（推荐；需要 Streamline 文件，否则为 FSR 1）。DLSS：同时替换游戏的其他超分。下次启动时生效。',
+    'settings.nhUpscaler.hint': '游戏自带超分的输出由谁绘制。主机原版：游戏自己的 DLSS 调用在真正的 NVIDIA DLSS 上运行（推荐；需要 RTX 显卡和 Streamline 文件，否则由 AMD FSR 3.1 代替）。DLSS：同时替换游戏的其他超分。FSR 3.1：AMD 的时域超分，在任意显卡上代替 DLSS，无需额外文件。下次启动时生效。',
     'settings.nhUpscaler.console': '主机原版（游戏自带 DLSS）',
     'settings.nhUpscaler.dlss': 'DLSS（替换全部超分）',
+    'settings.nhUpscaler.fsr3': 'AMD FSR 3.1（任意显卡，AMD / Intel 推荐）',
     'settings.nhUpscaler.fsr1': 'AMD FSR 1',
     'settings.nhUpscaler.off': '关闭（双线性）',
     'settings.nhModel.label': 'DLSS 模型',

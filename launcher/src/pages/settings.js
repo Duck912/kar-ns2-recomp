@@ -31,7 +31,7 @@ const SECTIONS = [
       // mode) do not reach NVN-HLE and are not offered.
       { id: 'nh_upscaler', type: 'select', label: 'settings.nhUpscaler.label', sec: 'nvnhle', key: 'upscaler', def: 'console',
         options: [['console', 'settings.nhUpscaler.console'], ['dlss', 'settings.nhUpscaler.dlss'],
-          ['fsr1', 'settings.nhUpscaler.fsr1'], ['off', 'settings.nhUpscaler.off']],
+          ['fsr3', 'settings.nhUpscaler.fsr3'], ['fsr1', 'settings.nhUpscaler.fsr1'], ['off', 'settings.nhUpscaler.off']],
         hint: 'settings.nhUpscaler.hint',
         // the DLSS files (NVIDIA's Streamline, downloaded here) while DLSS can run
         status: 'dlss', showStatus: (m) => m.nh_upscaler === 'console' || m.nh_upscaler === 'dlss' },

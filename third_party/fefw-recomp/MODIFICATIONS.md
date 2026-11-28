@@ -290,3 +290,6 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
   - `runtime/src/gfx/play/play.cpp`: vibration per player, sent to the gamepads on that player's seat.
   - `runtime/src/gfx/play/play_ui.cpp`: Players section on the F1 Controls page (one player per gamepad, keyboard player, a gamepad per player).
   - `runtime/src/services/{am.cpp,hid.cpp,services_internal.h}`: the controller support applet answers with the connected players within the game's minimum and maximum (`hid_connected_players()`); the hid service logs supported style / id changes and each npad entry's style change.
+- **2026-11-28 (NVN-HLE upscaler: AMD FSR 3.1):**
+  - `runtime/src/gfx/nvn/nvn_n2den.cpp`, `runtime/include/nxrt/nvn_n2den.h`: `[nvnhle] upscaler = fsr3` sets NVN-HLE's `nvn_upscaler = Fsr3` (AMD FSR 3.1 in place of DLSS, any GPU).
+  - `runtime/src/gfx/play/play_ui.cpp`: the F1 Graphics page's Upscaler card offers FSR 3.1.

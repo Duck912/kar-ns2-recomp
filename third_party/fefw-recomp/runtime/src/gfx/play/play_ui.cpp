@@ -800,11 +800,12 @@ bool card_toggle(const char* id, const char* lzh, const char* len, const char* d
 
 bool card_choice(const char* id, const char* lzh, const char* len, const char* dzh, const char* den,
                  int* idx, const char* const* zh_names, const char* const* en_names, int count,
-                 bool restart = false, bool live = false) {
+                 bool restart = false, bool live = false, bool disabled = false) {
     if (count <= 0) return false;
     *idx = std::clamp(*idx, 0, count - 1);
     const char* cur = g_zh ? zh_names[*idx] : en_names[*idx];
-    const int s = draw_card_raw(id, tr(lzh, len), cur, tr(dzh, den), true, restart, live, false, false);
+    const int s = draw_card_raw(id, tr(lzh, len), cur, tr(dzh, den), !disabled, restart, live, false, disabled);
+    if (disabled) return false;
     if (s == -1) {
         *idx = (*idx + count - 1) % count;
         return true;
@@ -1077,9 +1078,10 @@ void nvnhle_save(const char* key, const char* value) {
 }
 
 void tab_graphics_nvnhle() {
-    static const char* const kUpKeys[] = {"console", "dlss", "fsr1", "off"};
-    static const char* const kUpZh[] = {"主机原版 (游戏自带 DLSS)", "DLSS (替换全部超分)", "FSR 1", "关闭 (双线性)"};
-    static const char* const kUpEn[] = {"Console (the game's own DLSS)", "DLSS (replaces every upscaler)", "FSR 1", "Off (bilinear)"};
+    static const char* const kUpKeys[] = {"console", "dlss", "fsr3", "fsr1", "off"};
+    static const char* const kUpZh[] = {"主机原版 (游戏自带 DLSS)", "DLSS (替换全部超分)", "FSR 3.1 (任意显卡，AMD / Intel 推荐)", "FSR 1", "关闭 (双线性)"};
+    static const char* const kUpEn[] = {"Console (the game's own DLSS)", "DLSS (replaces every upscaler)", "FSR 3.1 (any GPU; for AMD / Intel)", "FSR 1",
+                                        "Off (bilinear)"};
     static const char* const kModelKeys[] = {"K", "J", "L", "M", "default"};
     static const char* const kModelZh[] = {"K (Transformer，推荐)", "J", "L", "M", "驱动默认"};
     static const char* const kModelEn[] = {"K (transformer, recommended)", "J", "L", "M", "Driver default"};
@@ -1089,7 +1091,7 @@ void tab_graphics_nvnhle() {
     static const char* const kVsyncKeys[] = {"mailbox", "fifo", "immediate"};
     static const char* const kVsyncZh[] = {"Mailbox (低延迟，无撕裂)", "FIFO (开启)", "Immediate (关闭)"};
     static const char* const kVsyncEn[] = {"Mailbox (low latency, no tearing)", "FIFO (on)", "Immediate (off)"};
-    static int up = nvnhle_index("upscaler", "console", kUpKeys, 4);
+    static int up = nvnhle_index("upscaler", "console", kUpKeys, 5);
     static int model = nvnhle_index("dlss_model", "K", kModelKeys, 5);
     static int filter = nvnhle_index("window_filter", "bilinear", kFilterKeys, 6);
     static int vsync = nvnhle_index("vsync", "mailbox", kVsyncKeys, 3);
@@ -1098,16 +1100,21 @@ void tab_graphics_nvnhle() {
     ImGui::TextDisabled("%s", tr("NVN-HLE 绘制游戏画面：以下选项立即保存，标注「重启」的在下次启动时生效。",
                                  "NVN-HLE draws the game: these save at once; the ones marked restart apply at the next start."));
     if (card_choice("nh_up", "超分器", "Upscaler",
-                    "主机原版：游戏自己的 DLSS 调用在真正的 DLSS 上运行（推荐）。DLSS：同时替换游戏的其他超分网络。FSR 1 / 关闭：不用 DLSS。",
+                    "主机原版：游戏自己的 DLSS 调用在真正的 DLSS 上运行（推荐）。DLSS：同时替换游戏的其他超分网络。FSR 3.1：AMD 的时域超分，"
+                    "在任意显卡上代替 DLSS（无需额外文件）；DLSS 无法运行时也会自动改用它。FSR 1 / 关闭：不用时域超分。",
                     "Console: the game's own DLSS calls run on real DLSS (recommended). DLSS: also replaces the game's other upscaling "
-                    "networks. FSR 1 / Off: no DLSS.",
-                    &up, kUpZh, kUpEn, 4, true)) {
+                    "networks. FSR 3.1: AMD's temporal upscaler stands in for DLSS on any GPU (no extra files); it also takes over by "
+                    "itself where DLSS cannot run. FSR 1 / Off: no temporal upscaler.",
+                    &up, kUpZh, kUpEn, 5, true)) {
         nvnhle_save("upscaler", kUpKeys[up]);
     }
+    // Only DLSS has models: greyed out while the upscaler is FSR 3.1, FSR 1 or off.
+    const bool uses_dlss = std::strcmp(kUpKeys[up], "console") == 0 || std::strcmp(kUpKeys[up], "dlss") == 0;
     if (card_choice("nh_model", "DLSS 模型", "DLSS model",
-                    "DLSS 使用的 AI 模型。K 是 Transformer 模型，画质最好；J 拖影更少但更闪。",
-                    "Which AI model DLSS uses. K is the transformer model and looks best; J ghosts less but flickers more.",
-                    &model, kModelZh, kModelEn, 5, true)) {
+                    "DLSS 使用的 AI 模型。K 是 Transformer 模型，画质最好；J 拖影更少但更闪。仅在超分器为主机原版或 DLSS 时有效。",
+                    "Which AI model DLSS uses. K is the transformer model and looks best; J ghosts less but flickers more. Only "
+                    "applies while the upscaler is Console or DLSS.",
+                    &model, kModelZh, kModelEn, 5, true, false, !uses_dlss)) {
         nvnhle_save("dlss_model", kModelKeys[model]);
     }
     // The 3D render scale for games whose boot code applies [upscale] render_quality under NVN-HLE (Kirby Air Riders: the
@@ -1120,9 +1127,9 @@ void tab_graphics_nvnhle() {
             return kRenderQualityCount - 1;
         }();
         if (card_choice("nh_render_scale", "渲染比例", "Render scale",
-                        "3D 场景在超分之前的渲染大小（占「显示」页输出分辨率的比例）；「超分器」决定由谁补足（主机原版 / DLSS = NVIDIA DLSS）。固定比例不再动态降低；主机原版 = 游戏自己的动态分辨率。立即生效，实际大小见叠加层「渲染」一行（游戏最多为输出的 80%；比启动时更大的比例在下次启动后生效）。",
+                        "3D 场景在超分之前的渲染大小（占「显示」页输出分辨率的比例）；「超分器」决定由谁补足（主机原版 / DLSS = NVIDIA DLSS，FSR 3.1 = AMD FSR）。固定比例不再动态降低；主机原版 = 游戏自己的动态分辨率。立即生效，实际大小见叠加层「渲染」一行（游戏最多为输出的 80%；比启动时更大的比例在下次启动后生效）。",
                         "How big the 3D scene is drawn before the upscale, as a share of the output resolution (Display page). The Upscaler "
-                        "card picks what fills in the rest (Console / DLSS = NVIDIA DLSS). A fixed share stays fixed (no dynamic drops); "
+                        "card picks what fills in the rest (Console / DLSS = NVIDIA DLSS, FSR 3.1 = AMD FSR). A fixed share stays fixed (no dynamic drops); "
                         "Console = the game's own dynamic resolution. Applies at once; the overlay's Render line shows the real size (the "
                         "game draws at most 80% of the output; a larger share than at start applies at the next start).",
                         &scale, kModeDlssZh, kModeDlssEn, kGameResCount, native_output())) {
