@@ -33,3 +33,26 @@ dynimm 7105b64878   # cmp w8, #0x800
 dynimm 7105b64880   # cmp w9, #0x480
 dynimm 7105b64888   # cmp w14, #0x800
 dynimm 7105b64890   # cmp w13, #0x480
+
+# The same 2048x1152 input limit in the DLSS layer's other set-up paths (the menu's 3D used one of them: 80% of a 4K frame),
+# each also guarded by a pixel-count compare against 0x240000 (2048 * 1152).
+dynimm 7105b64b48
+dynimm 7105b64b50
+dynimm 7105b64b60
+dynimm 7105b64b68
+dynimm 7105b64d14
+dynimm 7105b64f08
+dynimm 7105b64f10
+dynimm 7105b64f14
+dynimm 7105b64f1c
+dynimm 7105b64f20
+dynimm 7105b64ff4
+dynimm 7105b64ffc
+dynimm 7105b65000
+dynimm 7105b65008
+dynimm 7105b6500c
+dynimm 7105b651c0
+dynimm 7105b651c8
+dynimm 7105b651cc
+dynimm 7105b651d4
+dynimm 7105b651d8
