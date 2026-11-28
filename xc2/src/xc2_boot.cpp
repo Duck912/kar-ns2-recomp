@@ -481,6 +481,7 @@ static void kar_apply_settings() {
 // Applied at start and live from F1.
 static std::string g_kar_seen_fps = "\x01";
 static std::atomic<int> g_kar_fps_target{60};
+static bool g_kar_overlap_at_start = false;   // the overlap stack was switched on at start ([kar] fps > 60 then)
 
 // The game's own frame limiter, f_7100fb22fc (main+0xfb22fc): a settings object (from f_7100ef7820, held in x21) gives the target rate
 // (double at +0x10, or +0x18 when the byte at +0x23 is set) clamped to [+0x8, +0x0]; it sleeps (nn::os::SleepThread, returning to
@@ -3307,6 +3308,24 @@ int main(int argc, char **argv) {
         env_default("NXRT_RENDER_SCALE_CARD", "1");
         env_default("NXRT_FPS_CARD", "1");
         kar_apply_fps();
+        // Above 60 at start: let the game run one frame ahead of the GPU. Kirby waits each frame (its GPU-done job, main+0x4c3f2bc,
+        // and the frame loop, main+0x4c245cc) for the frame it just submitted, so CPU and GPU never overlap and races stay near 60-65.
+        // NVN-HLE then waits one fence behind on that sync (EDEN_NX2_SYNC_LAG, render object .bss main+0x937da28), and the uniform
+        // bytes each submission binds are copied at submit (EDEN_NX2_NVN_UBO_SNAPSHOT, which needs the write-watch tracker and one
+        // reservation per MapPhysicalMemory stretch): without the snapshot the game rewrote data the GPU still read and hung in ~2 of 6
+        // runs; with it 0 of 7, races 95-130 fps at native 4K (2026-11-28). Set before NVN-HLE starts and before the game maps memory,
+        // so a change from 60 takes full effect at the next start. [kar] fps_overlap = 0 turns it off.
+        if (g_kar_fps_target.load() > 60 && nxrt::config_get_bool("kar", "fps_overlap", true)) {
+            char lag[32];
+            std::snprintf(lag, sizeof lag, "%llx", 0x7100000000ull + 0x937da28ull);
+            env_default("EDEN_NX2_SYNC_LAG", lag);
+            env_default("EDEN_NX2_SYNC_LAG_TIMED", "1");
+            env_default("EDEN_NX2_NVN_UBO_SNAPSHOT", "1");
+            env_default("EDEN_NX2_EMBED_WRITE_WATCH", "1");
+            env_default("NXRT_MEMORY_VAMM_WW_RUNS", "1");
+            g_kar_overlap_at_start = true;
+            NXLOG_W("kar", "frame rate above 60 at start: one frame of CPU/GPU overlap (sync lag %s, uniform snapshot, write watch)", lag);
+        }
         env_default("NXRT_NATIVE_OUTPUT", g_kar_native ? "1" : "0");
         // Always the 1.5x factor in the after-upscale mode, so the 4K output can be switched while the game runs: with the
         // output switch off nothing is scaled (the game's own 2560x1440).

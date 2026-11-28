@@ -1146,9 +1146,10 @@ void tab_graphics_nvnhle() {
             return 0;
         }();
         if (card_choice("nh_fps", "帧率", "Frame rate",
-                        "游戏的目标帧率。游戏按真实时间推进，提高帧率不会加快游戏速度。高于显示器刷新率时请配合 VRR/G-SYNC。立即生效。",
+                        "游戏的目标帧率。游戏按真实时间推进，提高帧率不会加快游戏速度。高于显示器刷新率时请配合 VRR/G-SYNC。帧率立即生效；比赛中超过 60 需要以高于 60 的设置重启（CPU/GPU 并行在启动时设置）。",
                         "The game's target frame rate. The game advances by real time, so a higher frame rate does not speed it "
-                        "up. Pair rates above your display's refresh with VRR / G-SYNC. Applies at once.",
+                        "up. Pair rates above your display's refresh with VRR / G-SYNC. The rate applies at once; races go above "
+                        "60 only after a restart with a rate above 60 (the CPU/GPU overlap is set up at start).",
                         &fps, kFpsZh, kFpsEn, 6, false, true)) {
             std::string err;
             if (!config_write("kar", "fps", kFpsKeys[fps], &err)) NXLOG_W("play", "cannot save [kar] fps to nxrt.ini: %s", err.c_str());
