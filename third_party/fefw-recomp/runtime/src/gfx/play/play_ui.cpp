@@ -896,6 +896,8 @@ bool card_button(const char* id, const char* lzh, const char* len, const char* d
 }
 
 // ---- Tab 0: Display -----------------------------------------------------------------------------------------------------------------
+bool render_scale_live();   // below: a game applies the output / render scale while it runs
+
 void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
     DisplaySettings& d = p.edit.display;
     extras::LatencySettings& l = p.edit.extras.latency;
@@ -916,9 +918,15 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
                         "The resolution the game renders its final picture at (the TV resolution the console would be connected to). The "
                         "upscaler modes on the Graphics page render the 3D scene at a share of it. Usually your monitor's resolution; it is "
                         "not the window size - a smaller window shows it scaled down. Takes effect after a restart.",
-                        &oi, kOutZh, kOutEn, 3, true)) {
+                        &oi, kOutZh, kOutEn, 3, !render_scale_live())) {
             p.edit.game3d.out_height = kOutH[oi];
             mark(p);
+            if (render_scale_live()) {   // the game applies it while it runs: save at once
+                char res[32];
+                std::snprintf(res, sizeof res, "%dx%d", kOutH[oi] * 16 / 9, kOutH[oi]);
+                std::string err;
+                if (!config_write("am", "resolution", res, &err)) NXLOG_W("play", "cannot save [am] resolution: %s", err.c_str());
+            }
         }
     }
 
@@ -1050,6 +1058,12 @@ int nvnhle_index(const char* key, const char* fallback, const char* const* keys,
     return 0;
 }
 
+// A game that applies the output resolution and render scale while it runs (Kirby Air Riders' boot code sets it).
+bool render_scale_live() {
+    const char* rs = std::getenv("NXRT_RENDER_SCALE_CARD");
+    return rs != nullptr && rs[0] == '1';
+}
+
 void nvnhle_save(const char* key, const char* value) {
     std::string err;
     if (!config_write("nvnhle", key, value, &err)) NXLOG_W("play", "cannot save [nvnhle] %s to nxrt.ini: %s", key, err.c_str());
@@ -1092,7 +1106,7 @@ void tab_graphics_nvnhle() {
     }
     // The 3D render scale for games whose boot code applies [upscale] render_quality under NVN-HLE (Kirby Air Riders: the
     // game's dynamic-resolution ratio table and input limits, relative to the output resolution on the Display page).
-    if (const char* rs = std::getenv("NXRT_RENDER_SCALE_CARD"); rs && rs[0] == '1') {
+    if (render_scale_live()) {
         static int scale = [] {
             const std::string q = config_get_str("upscale", "render_quality", "console");
             for (int i = 0; i < kRenderQualityCount; ++i)
@@ -1100,10 +1114,12 @@ void tab_graphics_nvnhle() {
             return kRenderQualityCount - 1;
         }();
         if (card_choice("nh_render_scale", "渲染比例", "Render scale",
-                        "3D 场景的渲染分辨率占输出分辨率（「显示」页）的比例，其余由 DLSS 补足。固定比例不再动态降低；主机原版 = 游戏自己的动态分辨率。重启后生效。",
-                        "The 3D scene's render size as a share of the output resolution (Display page); DLSS fills in the rest. A fixed "
-                        "share stays fixed (no dynamic drops); Console = the game's own dynamic resolution. Applies at the next start.",
-                        &scale, kModeDlssZh, kModeDlssEn, kGameResCount, true)) {
+                        "3D 场景在超分之前的渲染大小（占「显示」页输出分辨率的比例）；「超分器」决定由谁补足（主机原版 / DLSS = NVIDIA DLSS）。固定比例不再动态降低；主机原版 = 游戏自己的动态分辨率。立即生效，实际大小见叠加层「渲染」一行（游戏有上限，例如 4K 输出时最多 2048x1152）。",
+                        "How big the 3D scene is drawn before the upscale, as a share of the output resolution (Display page). The Upscaler "
+                        "card picks what fills in the rest (Console / DLSS = NVIDIA DLSS). A fixed share stays fixed (no dynamic drops); "
+                        "Console = the game's own dynamic resolution. Applies at once; the overlay's Render line shows the real size (the "
+                        "game has limits: on a 4K output at most 2048x1152).",
+                        &scale, kModeDlssZh, kModeDlssEn, kGameResCount, false)) {
             std::string err;
             if (!config_write("upscale", "render_quality", kRenderQuality[scale].key, &err))
                 NXLOG_W("play", "cannot save [upscale] render_quality to nxrt.ini: %s", err.c_str());

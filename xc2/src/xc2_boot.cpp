@@ -287,6 +287,7 @@ static bool g_kar_out4k = false;     // 3840x2160 output: native scene, PC DLSS 
 static double g_kar_ratio = 0.0;     // fixed share of the game's 2560x1440 output for the 3D scene (0: dynamic)
 static uint32_t g_kar_limit_w = 2048, g_kar_limit_h = 1152;   // the DLSS layer's input limit (shipped 2048x1152)
 static std::string g_kar_seen_res, g_kar_seen_quality;           // the F1 values the state above was resolved from
+static bool g_kar_capped = false;                                 // the chosen render scale was above the 4K limit (0.8)
 
 // [am] resolution / [upscale] render_quality -> output, fixed share of the game's 2560x1440, input limit.
 static void kar_resolve_settings() {
@@ -324,7 +325,8 @@ static void kar_resolve_settings() {
     // The game's DLSS layer picks one of its quality modes (1.0, 0.8, 0.667, ...) from the scene/output ratio; above 0.8 it
     // takes 1.0, runs no upscale (only anti-aliasing at full size) and nothing writes a 4K output: on a 4K output the
     // scene is at most 0.8 of 2560x1440 (2048x1152, 53% of 4K: Quality, Balanced and DLAA all land there).
-    if (g_kar_out4k && g_kar_ratio > 0.8) g_kar_ratio = 0.8;
+    g_kar_capped = g_kar_out4k && g_kar_ratio > 0.8;
+    if (g_kar_capped) g_kar_ratio = 0.8;
     g_kar_limit_w = 2048;
     g_kar_limit_h = 1152;
     // A fixed share is the input limit itself: the table's top entry (1.0) stays, and every step is clamped to the size.
@@ -388,6 +390,15 @@ static void kar_apply_settings() {
         if (read_word(a) != n) write_word(a, n);
     }
     SetEnvironmentVariableA("EDEN_NX2_RESCALE_OUTPUT", g_kar_out4k ? "1" : "0");
+    // The overlay's Render line (NXRT_RENDER_STATUS): what is actually applied.
+    char status[160];
+    if (g_kar_ratio > 0)
+        std::snprintf(status, sizeof status, "%s, scene %ux%u fixed%s", g_kar_out4k ? "3840x2160" : "2560x1440", g_kar_limit_w,
+                      g_kar_limit_h, g_kar_capped ? " (4K max)" : "");
+    else
+        std::snprintf(status, sizeof status, "%s, scene dynamic%s", g_kar_out4k ? "3840x2160" : "2560x1440",
+                      g_kar_out4k ? " (1920x1080..2048x1152)" : " (up to 2048x1152)");
+    SetEnvironmentVariableA("NXRT_RENDER_STATUS", status);
 }
 
 // Twice a second: an F1 change of the output resolution or the render scale is applied at once.

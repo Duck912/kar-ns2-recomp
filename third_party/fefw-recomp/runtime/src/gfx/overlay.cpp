@@ -1465,7 +1465,10 @@ void Overlay::Impl::draw_perf_hud(const FrameInfo& f, double now_s) {
     const float box_w = std::round(sz * 21.5f);
     const extras::FramegenTelemetry fg = extras::framegen_telemetry();
     const bool fg_live = fg.active && fg.shown_fps > 0.5;
-    const int disp_rows = fg.requested ? 7 : 6;
+    // A game's own render status line (NXRT_RENDER_STATUS in the process environment, e.g. Kirby's output and scene size).
+    char render_status[160] = {};
+    const bool has_render_status = GetEnvironmentVariableA("NXRT_RENDER_STATUS", render_status, sizeof(render_status)) > 0;
+    const int disp_rows = (fg.requested ? 7 : 6) + (has_render_status ? 1 : 0);
 
     // Count sections:
     // 4 hw rows + 1 fps row + graph + 6 timing rows + 6..7 display rows + 2 hw name rows
@@ -1665,6 +1668,7 @@ void Overlay::Impl::draw_perf_hud(const FrameInfo& f, double now_s) {
         const std::string up = nvn::n2den::get_setting("nvn_upscaler");
         const char* scl = up == "Fsr1" ? "FSR 1" : up == "Copy" ? "bilinear" : have_sl ? "NVIDIA DLSS" : (zh ? "FSR 1 (无 Streamline)" : "FSR 1 (no Streamline)");
         draw_kv(y, cCyan, zh ? "超分 / 缩放" : "Scaling", scl); y += line_h;
+        if (has_render_status) { draw_kv(y, cCyan, zh ? "渲染" : "Render", render_status); y += line_h; }
     } else {
     const bool is_bi = (dli.upscaler == "bilinear");
     std::string scale_str;
