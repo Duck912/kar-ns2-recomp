@@ -21,6 +21,7 @@ This directory is a **modified fork** of `Goldoire/fefw-recomp` (the original Gi
 
 | `file` | date | change |
 |---|---|---|
+| `runtime/src/gfx/play/play_ui.cpp` | 2026-11-28 | Clarify that Kirby's live FPS setting is a target and no longer enables Frame Ahead on restart by default. |
 | `runtime/include/nxrt/play.h` | 2026-11-26 | new `play::publish_raw_left_stick()` / `publish_raw_right_stick()` for the F1 calibration readout; new `play::binding_output()` (the binding engine's Switch output for a game whose own input source replaces PlaySource, which xc2_boot's LiveInput does on purpose) and `play::set_external_mouse_capture()` |
 | `runtime/src/gfx/play/play.cpp` | 2026-11-26 | publish the calibrated centre and the raw left stick; implement both; while an external source owns the pointer, play mode stops capturing/releasing the mouse and leaves the deltas to it; publish `[mouse] stick_scale` live for that source |
 | `runtime/src/gfx/play/play_types.h` | 2026-11-26 | `PadSettings::ls_center_x/y` and `rs_center_x/y` (stick calibration, issue #76); `MouseSettings::stick_scale`: mouse counts for a fully deflected right stick (the keyboard/mouse camera gain) |
