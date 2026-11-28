@@ -62,6 +62,11 @@ namespace viapi {
 uint32_t display_vsync_handle();
 // Dynamically adjust the display vsync event rate (Hz, e.g. 90 in gameplay, 60 in cutscenes). Safe from any thread.
 void set_display_vsync_hz(double hz);
+// Frame-rate unlock: while on, a game's "wait for a fresh vsync" (TryWaitSystemEvent + ClearSystemEvent on the display's vsync event
+// before WaitSystemEvent) keeps a vsync that fired during a long frame instead of dropping it, so a frame slightly over the period is
+// not held to the next one (144 -> 72). core/switch2.cpp answers TryWaitSystemEvent on that event. Safe from any thread.
+void set_vsync_keep_pending(bool on);
+bool vsync_keep_pending();
 }
 
 // ---- acc (acc.cpp) ----------------------------------------------------------------------------------------------------------------

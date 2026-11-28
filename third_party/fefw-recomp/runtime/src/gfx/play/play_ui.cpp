@@ -1133,6 +1133,28 @@ void tab_graphics_nvnhle() {
                 NXLOG_I("play", "[upscale] render_quality -> %s saved to nxrt.ini (next start)", kRenderQuality[scale].key);
         }
     }
+    // Frame rate above the console's 60 for games whose boot code applies [kar] fps live (Kirby Air Riders: the game steps its
+    // logic by real time, so only the pacing changes).
+    if (const char* fc = std::getenv("NXRT_FPS_CARD"); fc != nullptr && fc[0] == '1') {
+        static const char* const kFpsKeys[] = {"60", "120", "144", "165", "240", "display"};
+        static const char* const kFpsZh[] = {"60 (主机原版)", "120", "144", "165", "240", "显示器刷新率"};
+        static const char* const kFpsEn[] = {"60 (console)", "120", "144", "165", "240", "Display refresh rate"};
+        static int fps = [] {
+            const std::string v = config_get_str("kar", "fps", "60");
+            for (int i = 0; i < 6; ++i)
+                if (v == kFpsKeys[i]) return i;
+            return 0;
+        }();
+        if (card_choice("nh_fps", "帧率", "Frame rate",
+                        "游戏的目标帧率。游戏按真实时间推进，提高帧率不会加快游戏速度。高于显示器刷新率时请配合 VRR/G-SYNC。立即生效。",
+                        "The game's target frame rate. The game advances by real time, so a higher frame rate does not speed it "
+                        "up. Pair rates above your display's refresh with VRR / G-SYNC. Applies at once.",
+                        &fps, kFpsZh, kFpsEn, 6, false, true)) {
+            std::string err;
+            if (!config_write("kar", "fps", kFpsKeys[fps], &err)) NXLOG_W("play", "cannot save [kar] fps to nxrt.ini: %s", err.c_str());
+            else NXLOG_I("play", "[kar] fps -> %s saved to nxrt.ini", kFpsKeys[fps]);
+        }
+    }
     if (card_choice("nh_filter", "窗口缩放", "Window scaler",
                     "游戏画面与窗口大小不同时使用的缩放方式（实时生效）。",
                     "How the game's picture is fitted to the window when their sizes differ (applies live).",

@@ -471,10 +471,47 @@ static void kar_apply_settings() {
     SetEnvironmentVariableA("NXRT_RENDER_STATUS", status);
 }
 
+// [kar] fps: 60 (default: the console's pacing, nothing changed) / 120 / 144 / 165 / 240 / display (the monitor's refresh rate).
+// The game advances by real time (its race timer keeps wall time at 30 and 62 fps, 2026-11-28 night log), so only the pacing moves:
+// the vsync event at the target rate and NVN-HLE's display period to match (EDEN_NX2_DISPLAY_HZ, read live). [kar] fps_keep_pending = 1
+// also keeps a vsync that fired during a long frame (no rounding up to the next one); measured slower in races (20 vs 16-17 ms), so off.
+// Races stay near 60-65 for now: their GPU frame is bound by reads of guest memory over PCIe (no VRAM mirrors in the recomp yet).
+// Applied at start and live from F1.
+static std::string g_kar_seen_fps = "\x01";
+static int kar_fps_target(const std::string& v) {
+    if (v == "display") {
+        DEVMODEA dm{};
+        dm.dmSize = sizeof dm;
+        if (EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) return static_cast<int>(dm.dmDisplayFrequency);
+        return 60;
+    }
+    const int n = std::atoi(v.c_str());
+    return n >= 30 && n <= 240 ? n : 60;
+}
+static void kar_apply_fps() {
+    const std::string v = nxrt::config_get_str("kar", "fps", "60");
+    if (v == g_kar_seen_fps) return;
+    g_kar_seen_fps = v;
+    const int hz = (std::min)(kar_fps_target(v), 240);
+    if (hz <= 60) {
+        nxrt::services::viapi::set_display_vsync_hz(0.0);   // the configured 60
+        nxrt::services::viapi::set_vsync_keep_pending(false);
+        SetEnvironmentVariableA("EDEN_NX2_DISPLAY_HZ", nullptr);
+    } else {
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "%d", hz);
+        nxrt::services::viapi::set_display_vsync_hz(static_cast<double>(hz));
+        nxrt::services::viapi::set_vsync_keep_pending(nxrt::config_get_bool("kar", "fps_keep_pending", false));
+        SetEnvironmentVariableA("EDEN_NX2_DISPLAY_HZ", buf);
+    }
+    NXLOG_W("kar", "frame rate %s: %d fps target%s", v.c_str(), hz, hz > 60 ? " (vsync event, display period, pending vsyncs kept)" : " (console pacing)");
+}
+
 // Twice a second: an F1 change of the output resolution or the render scale is applied at once.
 static void kar_settings_watch() {
     for (;;) {
         Sleep(500);
+        kar_apply_fps();
         const std::string am = nxrt::config_get_str("am", "resolution", "");
         const std::string q = nxrt::config_get_str("upscale", "render_quality", "console");
         if (am == g_kar_seen_res && q == g_kar_seen_quality) continue;
@@ -3225,6 +3262,8 @@ int main(int argc, char **argv) {
             }
         };
         env_default("NXRT_RENDER_SCALE_CARD", "1");
+        env_default("NXRT_FPS_CARD", "1");
+        kar_apply_fps();
         env_default("NXRT_NATIVE_OUTPUT", g_kar_native ? "1" : "0");
         // Always the 1.5x factor in the after-upscale mode, so the 4K output can be switched while the game runs: with the
         // output switch off nothing is scaled (the game's own 2560x1440).

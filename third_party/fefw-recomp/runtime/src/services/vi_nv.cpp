@@ -1342,6 +1342,9 @@ void set_display_vsync_hz(double hz) {
     const double clamped = hz > 0.0 ? (hz < 30.0 ? 30.0 : (hz > 240.0 ? 240.0 : hz)) : 0.0;
     g_vsync_hz_override.store(clamped, std::memory_order_relaxed);
 }
+static std::atomic<bool> g_keep_pending{false};
+void set_vsync_keep_pending(bool on) { g_keep_pending.store(on, std::memory_order_relaxed); }
+bool vsync_keep_pending() { return g_keep_pending.load(std::memory_order_relaxed); }
 }  // namespace viapi
 
 }  // namespace nxrt::services

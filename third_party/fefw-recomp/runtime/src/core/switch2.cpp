@@ -6,6 +6,11 @@
 // nn::gpu::sdk boot the console GPU driver. nxrt implements NVN on the host (nvnBootstrapLoader), so no driver is needed: the
 // boot calls answer on the host and return, and the guest's graphics allocator registration still runs as game code.
 #include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <map>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -152,6 +157,60 @@ void vi_layer_standard_luminance(::Ctx* c) {
 // nn::vi::GetDisplayVsyncEvent(SystemEventType*, Display*): the host display's 60 Hz vsync event (services/vi_nv.cpp), attached to the
 // guest's event by the SDK's own nn::os::AttachReadableHandleToSystemEvent (managed handle, auto clear: each wait takes one vsync).
 // Without it the event stays uninitialised and the first WaitSystemEvent aborts (Mario Kart World's frame pacing waits on it).
+std::atomic<uint64_t> g_vsync_event{0};   // the guest's SystemEventType the display's vsync is attached to
+uint64_t g_try_wait_orig = 0;              // the SDK's own nn::os::TryWaitSystemEvent
+
+// nn::os::TryWaitSystemEvent for the game's imports: the SDK's own, except on the display's vsync event while the frame-rate unlock keeps
+// pending vsyncs (viapi::set_vsync_keep_pending): then "signaled" without taking it, so the WaitSystemEvent after it takes the vsync that
+// fired during the frame instead of waiting a whole period for the next one (Kirby Air Riders' vsync wait, main+0x582bc2c).
+void os_try_wait_system_event(::Ctx* c) {
+    const uint64_t ev = c->x[0];
+    if (ev != 0 && ev == g_vsync_event.load(std::memory_order_relaxed) && services::viapi::vsync_keep_pending()) {
+        c->x[0] = 1;
+        return;
+    }
+    if (!g_try_wait_orig) g_try_wait_orig = module_find_symbol("_ZN2nn2os18TryWaitSystemEventEPNS0_15SystemEventTypeE");
+    const uint64_t lr = c->x[30], fn = c->fn;
+    dispatch_call(c, g_try_wait_orig);
+    c->x[30] = lr;
+    c->fn = fn;
+}
+
+// NXRT_VSYNC_TRACE=1 (diagnostic): counts the game's WaitSystemEvent calls on the vsync event and the guest return address one frame up
+// (the caller of the engine's vsync helper: [x29 + 8] of the helper's frame), logged every 5 s.
+uint64_t g_wait_orig = 0;
+void os_wait_system_event(::Ctx* c) {
+    const uint64_t ev = c->x[0];
+    if (ev != 0 && ev == g_vsync_event.load(std::memory_order_relaxed)) {
+        static std::mutex mu;
+        static std::map<uint64_t, uint64_t> callers;
+        static uint64_t n = 0, t0 = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        const uint64_t fp = c->x[29];
+        const uint64_t up = fp ? *reinterpret_cast<const uint64_t*>(fp + 8) : 0;
+        std::lock_guard lk(mu);
+        ++n;
+        ++callers[up & 0xffffffffffffull];
+        const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (now - t0 >= 5000) {
+            std::string list;
+            for (const auto& [a, k] : callers) {
+                char b[48];
+                std::snprintf(b, sizeof b, " %llx x%llu", static_cast<unsigned long long>(a), static_cast<unsigned long long>(k));
+                list += b;
+            }
+            NXLOG_I("switch2", "vsync waits: %.1f/s, callers:%s", n * 1000.0 / static_cast<double>(now - t0), list.c_str());
+            n = 0;
+            t0 = now;
+            callers.clear();
+        }
+    }
+    if (!g_wait_orig) g_wait_orig = module_find_symbol("_ZN2nn2os15WaitSystemEventEPNS0_15SystemEventTypeE");
+    const uint64_t lr = c->x[30], fn = c->fn;
+    dispatch_call(c, g_wait_orig);
+    c->x[30] = lr;
+    c->fn = fn;
+}
+
 void vi_get_display_vsync_event(::Ctx* c) {
     static const uint64_t attach = module_find_symbol("_ZN2nn2os33AttachReadableHandleToSystemEventEPNS0_15SystemEventTypeEjbNS0_14EventClearModeE");
     const uint64_t ev = c->x[0];
@@ -169,6 +228,7 @@ void vi_get_display_vsync_event(::Ctx* c) {
     dispatch_call(c, attach);
     c->x[30] = lr;
     c->fn = fn;
+    g_vsync_event.store(ev, std::memory_order_relaxed);
     NXLOG_I("switch2", "nn::vi::GetDisplayVsyncEvent -> host 60 Hz vsync (handle %x)", h);
     c->x[0] = 0;
 }
@@ -259,6 +319,17 @@ void install_switch2_hle() {
     for (const auto& it : items) {
         hle_register(it.name, it.fn);
         module_override_symbol(it.name);
+    }
+    if (config_get_bool("kar", "fps_keep_pending", false)) {   // the frame-rate unlock's vsync wait (os_try_wait_system_event); off by default
+        const char* sym = "_ZN2nn2os18TryWaitSystemEventEPNS0_15SystemEventTypeE";
+        // the SDK's own is looked up at the first call (the modules are not loaded yet here)
+        hle_register(sym, os_try_wait_system_event);
+        module_override_symbol(sym);
+    }
+    if (const char* vt = std::getenv("NXRT_VSYNC_TRACE"); vt && vt[0] == '1') {
+        const char* sym = "_ZN2nn2os15WaitSystemEventEPNS0_15SystemEventTypeE";
+        hle_register(sym, os_wait_system_event);
+        module_override_symbol(sym);
     }
     if (game::info().vi_hdr_status_sdr) {
         const char* sym = "_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE";
