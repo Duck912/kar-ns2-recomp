@@ -56,3 +56,15 @@ dynimm 7105b651c8
 dynimm 7105b651cc
 dynimm 7105b651d4
 dynimm 7105b651d8
+
+# The docked output size also lives in code as a packed constant (mov x8, #2560; movk x8, #1440, lsl #32): the final picture's
+# target (main+0x5b6284c) and two copies of the preset table the DLSS layer builds in .bss (main+0x93b7420, +0x93b7440).
+# Inline hooks after the movk let the runtime give them the rodata table's first entry (main+0x5f5bbe8).
+inline 7105b62858   # x8 = 2560 | 1440 << 32 -> stur x8, [sp, #0x3c]
+inline 7105b64758   # stp x8, x9, [x10] (x8 = docked, x9 = 1920x1080)
+inline 7105b647e8   # stp x8, x9, [x10]
+
+# The DLSS layer's 27 render-target kinds get their size from main+0x5b74840(kind) (a switch; many kinds are hard-coded to
+# the 1440p output). Entry: x0 = kind; common exit main+0x5b7540c: x0 = width | height << 32. The final picture is one of them.
+inline 7105b7484c   # mov w8, w0 (x0 = kind)
+inline 7105b7540c   # ldp x29, x30 (x0 = the size)

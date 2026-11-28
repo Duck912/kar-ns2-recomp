@@ -3095,6 +3095,38 @@ int main(int argc, char **argv) {
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
     if (game_kar) {
         NXLOG_I("boot", "game: Kirby Air Riders - no Xenoblade main hooks or function replacements");
+        // The docked output size as code constants (kar/sites: the final picture's target and the DLSS layer's .bss preset
+        // tables): x8 takes the rodata preset table's first entry, so a size written there (KAR_POKE today) reaches them too.
+        for (uint64_t site : {0x7105b62858ull, 0x7105b64758ull, 0x7105b647e8ull}) {
+            nxrt::hook_add_inline(site, [](Ctx* c, uint64_t at, void*) {
+                const uint64_t docked = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(0x7105f5bbe8ull));
+                if (c->x[8] != docked) {
+                    static std::atomic<int> logged{0};
+                    if (logged.fetch_add(1) < 6)
+                        NXLOG_W("kar", "output size at main+0x%llx: %llux%llu -> %llux%llu", (unsigned long long)(at - 0x7100000000ull),
+                                (unsigned long long)(c->x[8] & 0xffffffff), (unsigned long long)(c->x[8] >> 32),
+                                (unsigned long long)(docked & 0xffffffff), (unsigned long long)(docked >> 32));
+                    c->x[8] = docked;
+                }
+            });
+        }
+        // The DLSS layer's render-target sizes (main+0x5b74840): each kind's size is logged once; kinds that come out at the
+        // shipped docked output (2560x1440) take the rodata table's docked entry instead.
+        {
+            static thread_local uint32_t t_kind = 0;
+            static std::atomic<uint32_t> s_seen{0};
+            nxrt::hook_add_inline(0x7105b7484cull, [](Ctx* c, uint64_t, void*) { t_kind = static_cast<uint32_t>(c->x[0]); });
+            nxrt::hook_add_inline(0x7105b7540cull, [](Ctx* c, uint64_t, void*) {
+                const uint64_t got = c->x[0];
+                const uint64_t docked = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(0x7105f5bbe8ull));
+                const uint64_t shipped = 2560ull | (1440ull << 32);
+                const bool swap = got == shipped && docked != shipped;
+                if (t_kind < 32 && !(s_seen.fetch_or(1u << t_kind) & (1u << t_kind)))
+                    NXLOG_I("kar", "rt kind %u: %llux%llu%s", t_kind, (unsigned long long)(got & 0xffffffff), (unsigned long long)(got >> 32),
+                            swap ? " -> docked output" : "");
+                if (swap) c->x[0] = docked;
+            });
+        }
         // Experiment: KAR_OUT_SCALE=<percent> scales the output size the game hands its DLSS setup (main+0x5ae21b0, w8 x w9).
         if (const char* s = std::getenv("KAR_OUT_SCALE"); s && std::atoi(s) > 0) {
             static int pct = std::atoi(s);
