@@ -72,3 +72,12 @@ inline 7105b7540c   # ldp x29, x30 (x0 = the size)
 # The engine's display buffers (the frame the game presents): sized from a screen-info record a global object returns
 # (main+0xf344a0, blr; x0 = record, +0x10 width, +0x14 height = 2560x1440 docked).
 inline 7100f344a4   # ldr w8, [x0, #0x10]
+
+# Engine window size (monitor-matched output work): after the window object x20 took min(requested w24 x w23, its maximum at
+# +0x3d8/+0x3dc) into +0x28; xc2_boot.cpp logs it and KAR_WIN_WH overrides it.
+inline 7104c3e10c   # adrp x8 (w24 x w23 = the window size)
+inline 7104c3de00   # ldp w9, w8, [x29, #0x18]: the window maximum (+0x18 height, +0x1c width) after the MaxWindow settings
+# More copies of the packed docked output 2560 | 1440 << 32 (native-output work): the register is replaced by the rodata entry.
+inline 7105b60ad8   # stp x9, x8, [x29, #-0xb0] (x9; the DLSS layer's input textures, main+0x5b60a80)
+inline 7105b6790c   # str x20, [x8]
+inline 7105b742a8   # stp x9, x8, [sp, #0x28]

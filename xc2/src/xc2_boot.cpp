@@ -288,6 +288,14 @@ static double g_kar_ratio = 0.0;     // fixed share of the game's 2560x1440 outp
 static uint32_t g_kar_limit_w = 2048, g_kar_limit_h = 1152;   // the DLSS layer's input limit (shipped 2048x1152)
 static std::string g_kar_seen_res, g_kar_seen_quality;           // the F1 values the state above was resolved from
 static bool g_kar_capped = false;                                 // the chosen render scale was above the 4K limit (0.8)
+// Native output (default; KAR_NATIVE_OUT=0 goes back to the twin route): the game itself composes at the output size. The
+// engine window's maximum (main+0x4c3de00), the docked preset (rodata main+0x5f5bbe8, read by the packed-constant hooks)
+// and the DLSS layer's input limit follow it; NVN-HLE runs at 1x with no twins. Fixed at boot (the display buffers and the
+// DLSS layer's textures are made once): an output change applies at the next start.
+static bool g_kar_native = true;
+static uint32_t g_kar_out_w = 2560, g_kar_out_h = 1440;   // the output size this run composes at
+static bool g_kar_booted = false;                          // the output above is in use (kar_apply_settings ran)
+static bool g_kar_restart = false;                         // F1 asked for another output size: next start
 
 // [am] resolution / [upscale] render_quality -> output, fixed share of the game's 2560x1440, input limit.
 static void kar_resolve_settings() {
@@ -298,6 +306,7 @@ static void kar_resolve_settings() {
     uint32_t out_h = 0;
     const size_t x = am.find_first_of("xX");
     if (x != std::string::npos) out_h = static_cast<uint32_t>(std::strtoul(am.c_str() + x + 1, nullptr, 10));
+    const bool auto_out = out_h == 0;
     if (out_h == 0) {   // unset = Auto: the monitor the game's window is on (else the primary one); 4K or larger -> 4K
         struct Find { DWORD pid; HWND hwnd; } f{GetCurrentProcessId(), nullptr};
         EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
@@ -312,7 +321,26 @@ static void kar_resolve_settings() {
         mi.cbSize = sizeof(mi);
         const HMONITOR mon = f.hwnd ? MonitorFromWindow(f.hwnd, MONITOR_DEFAULTTOPRIMARY) : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         const uint32_t mh = mon && GetMonitorInfoW(mon, &mi) ? static_cast<uint32_t>(mi.rcMonitor.bottom - mi.rcMonitor.top) : 0;
-        out_h = mh >= 2160 ? 2160 : 1440;
+        out_h = g_kar_native ? mh : (mh >= 2160 ? 2160 : 1440);
+    }
+    static const bool native_env = [] { const char* v = std::getenv("KAR_NATIVE_OUT"); return !(v && *v == '0'); }();
+    g_kar_native = native_env;
+    if (g_kar_native) {
+        // A 16:9 picture of that height (the game's layouts and cameras are 16:9), 720p to 2160p, whole multiples of 8.
+        uint32_t h = out_h < 720 ? 720 : out_h > 2160 ? 2160 : out_h;
+        h &= ~7u;
+        uint32_t w = (h * 16 / 9 + 7) & ~7u;
+        if (g_kar_booted && (w != g_kar_out_w || h != g_kar_out_h)) {
+            g_kar_restart = true;   // the run keeps the size it composes at
+            w = g_kar_out_w;
+            h = g_kar_out_h;
+        } else if (g_kar_booted) {
+            g_kar_restart = false;
+        }
+        g_kar_out_w = w;
+        g_kar_out_h = h;
+        out_h = h;
+        (void)auto_out;
     }
     g_kar_out4k = out_h >= 2160;
     double share = 0.0;
@@ -321,6 +349,30 @@ static void kar_resolve_settings() {
     else if (q == "balanced") share = 0.58;
     else if (q == "performance") share = 0.5;
     else if (q == "ultra_performance") share = 1.0 / 3.0;
+    // Native output: the share is of the output and the input limit follows it (the game's DLSS layer runs no upscale above
+    // 0.8, so that is the most).
+    if (g_kar_native) {
+        const uint32_t bw = g_kar_out_w, bh = g_kar_out_h;
+        g_kar_ratio = share > 0.8 ? 0.8 : share;
+        g_kar_capped = share > 0.8;
+        const double r = g_kar_ratio > 0 ? g_kar_ratio : 0.8;
+        g_kar_limit_w = static_cast<uint32_t>(bw * r + 0.5) & ~1u;
+        g_kar_limit_h = static_cast<uint32_t>(bh * r + 0.5) & ~1u;
+        // The scene textures were made at the boot limit: a larger scene applies at the next start.
+        static uint32_t boot_w = 0, boot_h = 0;
+        if (!g_kar_booted) {
+            boot_w = g_kar_limit_w;
+            boot_h = g_kar_limit_h;
+        } else if (g_kar_limit_w > boot_w || g_kar_limit_h > boot_h) {
+            g_kar_limit_w = boot_w;
+            g_kar_limit_h = boot_h;
+            g_kar_ratio = static_cast<double>(boot_w) / bw;
+            g_kar_restart = true;
+        }
+        NXLOG_I("kar", "native output %ux%u, render scale %s (%.3f, input limit %ux%u)", bw, bh, g_kar_ratio > 0 ? "fixed" : "dynamic",
+                r, g_kar_limit_w, g_kar_limit_h);
+        return;
+    }
     g_kar_ratio = share * (g_kar_out4k ? 1.5 : 1.0);
     // The game's DLSS layer picks one of its quality modes (1.0, 0.8, 0.667, ...) from the scene/output ratio; above 0.8 it
     // takes 1.0, runs no upscale (only anti-aliasing at full size) and nothing writes a 4K output: on a 4K output the
@@ -368,7 +420,8 @@ static void kar_apply_settings() {
         std::memcpy(&r, &shipped_ratio[i], 4);
         float nr = r;
         if (g_kar_ratio > 0 && i > 0 && r < g_kar_ratio) nr = static_cast<float>(g_kar_ratio);   // steps below: up to it
-        else if (g_kar_ratio == 0 && g_kar_out4k && r < 0.75f) nr = 0.75f;   // DLSS at 4K takes 1920x1080 and up
+        else if (g_kar_ratio == 0 && g_kar_out4k && !g_kar_native && r < 0.75f) nr = 0.75f;   // DLSS at 4K takes 1920x1080 and up
+        else if (g_kar_ratio == 0 && g_kar_out4k && g_kar_native && r < 0.5f) nr = 0.5f;      // (native: 0.5 of 3840x2160)
         uint32_t w;
         std::memcpy(&w, &nr, 4);
         if (read_word(kRatios + 4 * i) != w) write_word(kRatios + 4 * i, w);
@@ -388,6 +441,29 @@ static void kar_apply_settings() {
         }
         const uint64_t a = 0x7100000000ull + kLimitSites[i];
         if (read_word(a) != n) write_word(a, n);
+        if (i < 4 || kLimitSites[i] == 0x5b64b48)
+            NXLOG_I("kar", "limit site main+0x%x: %08x -> %08x (reads %08x)", kLimitSites[i], o, n, read_word(a));
+    }
+    if (g_kar_native) {
+        if (!g_kar_booted) {   // the docked preset the packed-constant hooks and the DLSS layer read: the output size
+            const uint64_t want = g_kar_out_w | (uint64_t(g_kar_out_h) << 32);
+            void* const hp = reinterpret_cast<void*>(static_cast<uintptr_t>(0x7105f5bbe8ull));
+            DWORD prot = 0;
+            const BOOL unprot = VirtualProtect(hp, 8, PAGE_READWRITE, &prot);
+            *reinterpret_cast<volatile uint64_t*>(hp) = want;
+            if (unprot) VirtualProtect(hp, 8, prot, &prot);
+        }
+        g_kar_booted = true;
+        SetEnvironmentVariableA("EDEN_NX2_RESCALE_OUTPUT", "0");
+        char status[160];
+        const char* restart = g_kar_restart ? " (restart)" : "";
+        if (g_kar_ratio > 0)
+            std::snprintf(status, sizeof status, "%ux%u, scene %ux%u%s%s", g_kar_out_w, g_kar_out_h, g_kar_limit_w, g_kar_limit_h,
+                          g_kar_capped ? " max" : "", restart);
+        else
+            std::snprintf(status, sizeof status, "%ux%u, scene dynamic%s", g_kar_out_w, g_kar_out_h, restart);
+        SetEnvironmentVariableA("NXRT_RENDER_STATUS", status);
+        return;
     }
     SetEnvironmentVariableA("EDEN_NX2_RESCALE_OUTPUT", g_kar_out4k ? "1" : "0");
     // The overlay's Render line (NXRT_RENDER_STATUS): what is actually applied.
@@ -3137,10 +3213,16 @@ int main(int argc, char **argv) {
             }
         };
         env_default("NXRT_RENDER_SCALE_CARD", "1");
+        env_default("NXRT_NATIVE_OUTPUT", g_kar_native ? "1" : "0");
         // Always the 1.5x factor in the after-upscale mode, so the 4K output can be switched while the game runs: with the
         // output switch off nothing is scaled (the game's own 2560x1440).
-        env_default("NXRT_NVNHLE_SETTINGS", "resolution_setup=Res3_2X");
-        env_default("EDEN_NX2_RESCALE_AFTER_UPSCALE", "1");
+        if (g_kar_native) {   // the game composes at the output itself: no twins
+            env_default("NXRT_NVNHLE_SETTINGS", "resolution_setup=Res1X");
+            env_default("EDEN_NX2_RESCALE_AFTER_UPSCALE", "0");
+        } else {
+            env_default("NXRT_NVNHLE_SETTINGS", "resolution_setup=Res3_2X");
+            env_default("EDEN_NX2_RESCALE_AFTER_UPSCALE", "1");
+        }
         env_default("EDEN_NX2_RESCALE_BLIT_NEAREST", "1");
         SetEnvironmentVariableA("EDEN_NX2_RESCALE_OUTPUT", g_kar_out4k ? "1" : "0");
     }
@@ -3259,6 +3341,24 @@ int main(int argc, char **argv) {
                 }
             });
         }
+        // The other copies of that constant (in x9 or x20): the DLSS layer's input-texture presets (main+0x5b60a80) and two more.
+        for (const auto& [site, reg] : {std::pair<uint64_t, int>{0x7105b60ad8ull, 9}, {0x7105b6790cull, 20}, {0x7105b742a8ull, 9}}) {
+            static int regs[3];
+            static int n = 0;
+            int* slot = &regs[n++];
+            *slot = reg;
+            nxrt::hook_add_inline(site, [](Ctx* c, uint64_t at, void* user) {
+                const int r = *static_cast<int*>(user);
+                const uint64_t docked = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(0x7105f5bbe8ull));
+                if (c->x[r] == (2560ull | (1440ull << 32)) && docked != c->x[r]) {
+                    static std::atomic<int> logged{0};
+                    if (logged.fetch_add(1) < 6)
+                        NXLOG_W("kar", "output size at main+0x%llx (x%d): 2560x1440 -> %llux%llu", (unsigned long long)(at - 0x7100000000ull), r,
+                                (unsigned long long)(docked & 0xffffffff), (unsigned long long)(docked >> 32));
+                    c->x[r] = docked;
+                }
+            }, slot);
+        }
         // The engine's screen-info record (main+0xf344a4: x0 = record, +0x10/+0x14 = width/height): the display buffers the game
         // presents are sized from it. At the shipped docked 2560x1440 it takes the rodata table's docked entry.
         nxrt::hook_add_inline(0x7100f344a4ull, [](Ctx* c, uint64_t, void*) {
@@ -3274,6 +3374,70 @@ int main(int argc, char **argv) {
                 wh[0] = dw;
                 wh[1] = dh;
             }
+            // The display buffers' own size: x21 = the display config (its +0/+4 = width/height, read at main+0xf344cc into
+            // the buffer description; NVN trace: the three 2560-wide window textures come from main+0xf344ec).
+            const uint64_t cfg = c->x[21];
+            if (cfg && nxrt::mem::is_mapped(cfg, 8)) {
+                uint32_t* cwh = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(cfg));
+                static std::atomic<int> clogged{0};
+                if (clogged.fetch_add(1) < 4) NXLOG_I("kar", "display config 0x%llx: %ux%u", (unsigned long long)cfg, cwh[0], cwh[1]);
+                if (cwh[0] == 2560 && cwh[1] == 1440 && (dw != 2560 || dh != 1440)) {
+                    NXLOG_W("kar", "display buffers %ux%u -> %ux%u", cwh[0], cwh[1], dw, dh);
+                    cwh[0] = dw;
+                    cwh[1] = dh;
+                }
+            }
+        });
+
+        // The engine window's maximum (main+0x4c3de00: x29+0x1c width, +0x18 height; the code's 3840x2160, lowered to
+        // 2560x1440 by the game's Runtime.SystemManager.Aurora.MaxWindowWidth/Height settings). The display buffers are made
+        // at this size and the window follows the display resolution up to it. KAR_WIN_MAX=<w>x<h> sets it (experiment).
+        nxrt::hook_add_inline(0x7104c3de00ull, [](Ctx* c, uint64_t, void*) {
+            const uint64_t fp = c->x[29];
+            if (!fp || !nxrt::mem::is_mapped(fp + 0x18, 8)) return;
+            uint32_t* hw = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(fp + 0x18));
+            NXLOG_I("kar", "engine window maximum %ux%u (MaxWindow settings)", hw[1], hw[0]);
+            static const char* ov = std::getenv("KAR_WIN_MAX");
+            unsigned w = 0, h = 0;
+            if (!(ov && std::sscanf(ov, "%ux%u", &w, &h) == 2) && g_kar_native) {
+                w = g_kar_out_w;
+                h = g_kar_out_h;
+            }
+            if (w && h) {
+                hw[1] = w;
+                hw[0] = h;
+                NXLOG_W("kar", "engine window maximum -> %ux%u", w, h);
+            }
+        });
+        // The engine window's size (main+0x4c3e10c, after the window object x20 took min(requested w24 x w23, its maximum at
+        // +0x3d8/+0x3dc) at +0x28): logged; KAR_WIN_WH=<w>x<h> overrides it (experiment).
+        nxrt::hook_add_inline(0x7104c3e10cull, [](Ctx* c, uint64_t, void*) {
+            const uint64_t win = c->x[20];
+            static std::atomic<int> logged{0};
+            uint32_t mw = 0, mh = 0;
+            if (win && nxrt::mem::is_mapped(win + 0x3d8, 8)) {
+                mw = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(win + 0x3d8));
+                mh = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(win + 0x3dc));
+            }
+            if (logged.fetch_add(1) < 6)
+                NXLOG_I("kar", "engine window 0x%llx: %llux%llu (maximum %ux%u)", (unsigned long long)win, (unsigned long long)(uint32_t)c->x[24],
+                        (unsigned long long)(uint32_t)c->x[23], mw, mh);
+            static const char* ov = std::getenv("KAR_WIN_WH");
+            if (ov && *ov && win && nxrt::mem::is_mapped(win + 0x28, 8)) {
+                unsigned w = 0, h = 0;
+                if (std::sscanf(ov, "%ux%u", &w, &h) == 2 && w && h) {
+                    c->x[24] = w;
+                    c->x[23] = h;
+                    uint32_t* wh = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(win + 0x28));
+                    wh[0] = w;
+                    wh[1] = h;
+                    if (mw < w || mh < h) {
+                        uint32_t* mx = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(win + 0x3d8));
+                        mx[0] = (std::max)(mw, w);
+                        mx[1] = (std::max)(mh, h);
+                    }
+                }
+            }
         });
 
         // The DLSS layer's render-target sizes (main+0x5b74840): each kind's size is logged once; kinds that come out at the
@@ -3286,6 +3450,13 @@ int main(int argc, char **argv) {
                 const uint64_t got = c->x[0];
                 const uint64_t docked = *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(0x7105f5bbe8ull));
                 const uint64_t shipped = 2560ull | (1440ull << 32);
+                // KAR_NATIVE_OUT: the kinds hard-coded to the shipped input limit (2048x1152) follow the raised limit.
+                if (g_kar_native && got == (2048ull | (1152ull << 32)) && (g_kar_limit_w != 2048 || g_kar_limit_h != 1152)) {
+                    if (t_kind < 32 && !(s_seen.fetch_or(1u << t_kind) & (1u << t_kind)))
+                        NXLOG_I("kar", "rt kind %u: 2048x1152 -> input limit %ux%u", t_kind, g_kar_limit_w, g_kar_limit_h);
+                    c->x[0] = g_kar_limit_w | (uint64_t(g_kar_limit_h) << 32);
+                    return;
+                }
                 const bool swap = got == shipped && docked != shipped;
                 if (t_kind < 32 && !(s_seen.fetch_or(1u << t_kind) & (1u << t_kind)))
                     NXLOG_I("kar", "rt kind %u: %llux%llu%s", t_kind, (unsigned long long)(got & 0xffffffff), (unsigned long long)(got >> 32),
@@ -3308,6 +3479,30 @@ int main(int argc, char **argv) {
         // Output resolution / render scale: applied now (before the game runs) and live on every F1 change.
         kar_apply_settings();
         std::thread(kar_settings_watch).detach();
+        // The engine's screen object (GOT main+0x8b87a00 -> global -> object): +0x210 the render output size the DLSS layer
+        // gets, +0x218 the main window's default size (main+0xe877ac, before Runtime.SystemManager.Aurora.MainWindowWidth/
+        // Height may override it). Logged as they change over the first 40 s; KAR_SCREEN_WH=<w>x<h> writes both (experiment).
+        std::thread([] {
+            unsigned ow = 0, oh = 0;
+            if (const char* s = std::getenv("KAR_SCREEN_WH")) std::sscanf(s, "%ux%u", &ow, &oh);
+            uint64_t last210 = ~0ull, last218 = ~0ull;
+            for (int ms = 0; ms < 40000; ++ms) {
+                const uint64_t g = *reinterpret_cast<const volatile uint64_t*>(static_cast<uintptr_t>(0x7108b87a00ull));
+                const uint64_t o = g && nxrt::mem::is_mapped(g, 8) ? *reinterpret_cast<const volatile uint64_t*>(static_cast<uintptr_t>(g)) : 0;
+                if (o && nxrt::mem::is_mapped(o + 0x210, 16)) {
+                    volatile uint64_t* p = reinterpret_cast<volatile uint64_t*>(static_cast<uintptr_t>(o + 0x210));
+                    if (ow && oh && p[0] != 0 && (uint32_t)p[0] != ow) p[0] = ow | (uint64_t(oh) << 32);
+                    if (ow && oh && p[1] != 0 && (uint32_t)p[1] != ow) p[1] = ow | (uint64_t(oh) << 32);
+                    if (p[0] != last210 || p[1] != last218) {
+                        last210 = p[0];
+                        last218 = p[1];
+                        NXLOG_I("kar", "screen object 0x%llx at %d ms: +0x210 %ux%u, +0x218 %ux%u", (unsigned long long)o, ms,
+                                (uint32_t)last210, (uint32_t)(last210 >> 32), (uint32_t)last218, (uint32_t)(last218 >> 32));
+                    }
+                }
+                Sleep(1);
+            }
+        }).detach();
         // Experiments: KAR_POKE=<main offset hex>=<u32 hex>[,...] writes into main's loaded image before the game runs
         // (the engine's static settings, e.g. EngineData's screen size at main+0x91d2f98).
         if (const char* pk = std::getenv("KAR_POKE"); pk && *pk) {

@@ -897,6 +897,12 @@ bool card_button(const char* id, const char* lzh, const char* len, const char* d
 
 // ---- Tab 0: Display -----------------------------------------------------------------------------------------------------------------
 bool render_scale_live();   // below: a game applies the output / render scale while it runs
+// The game composes at the output itself (Kirby's native output, NXRT_NATIVE_OUTPUT=1 from its boot code): a new output size
+// is made at the next start, so the Output card keeps its restart badge.
+static bool native_output() {
+    const char* v = std::getenv("NXRT_NATIVE_OUTPUT");
+    return v != nullptr && v[0] == '1';
+}
 
 void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
     DisplaySettings& d = p.edit.display;
@@ -918,7 +924,7 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
                         "The resolution the game renders its final picture at (the TV resolution the console would be connected to). The "
                         "upscaler modes on the Graphics page render the 3D scene at a share of it. Usually your monitor's resolution; it is "
                         "not the window size - a smaller window shows it scaled down. Takes effect after a restart.",
-                        &oi, kOutZh, kOutEn, 3, !render_scale_live())) {
+                        &oi, kOutZh, kOutEn, 3, !render_scale_live() || native_output())) {
             p.edit.game3d.out_height = kOutH[oi];
             mark(p);
             if (render_scale_live()) {   // the game applies it while it runs: save at once
@@ -1114,11 +1120,11 @@ void tab_graphics_nvnhle() {
             return kRenderQualityCount - 1;
         }();
         if (card_choice("nh_render_scale", "渲染比例", "Render scale",
-                        "3D 场景在超分之前的渲染大小（占「显示」页输出分辨率的比例）；「超分器」决定由谁补足（主机原版 / DLSS = NVIDIA DLSS）。固定比例不再动态降低；主机原版 = 游戏自己的动态分辨率。立即生效，实际大小见叠加层「渲染」一行（游戏有上限，例如 4K 输出时最多 2048x1152）。",
+                        "3D 场景在超分之前的渲染大小（占「显示」页输出分辨率的比例）；「超分器」决定由谁补足（主机原版 / DLSS = NVIDIA DLSS）。固定比例不再动态降低；主机原版 = 游戏自己的动态分辨率。立即生效，实际大小见叠加层「渲染」一行（游戏最多为输出的 80%；比启动时更大的比例在下次启动后生效）。",
                         "How big the 3D scene is drawn before the upscale, as a share of the output resolution (Display page). The Upscaler "
                         "card picks what fills in the rest (Console / DLSS = NVIDIA DLSS). A fixed share stays fixed (no dynamic drops); "
                         "Console = the game's own dynamic resolution. Applies at once; the overlay's Render line shows the real size (the "
-                        "game has limits: on a 4K output at most 2048x1152).",
+                        "game draws at most 80% of the output; a larger share than at start applies at the next start).",
                         &scale, kModeDlssZh, kModeDlssEn, kGameResCount, false)) {
             std::string err;
             if (!config_write("upscale", "render_quality", kRenderQuality[scale].key, &err))
