@@ -177,17 +177,18 @@ void stats_report_loop(int64_t seconds) {
 
 }  // namespace
 
-// One sleep on t's condition variable (g_k held, released while sleeping). On the thread set_blocked_hook names it sleeps 10 ms at most and,
-// when that runs out, calls the hook with g_k released. Every caller loops and re-checks its condition, so a wake that comes while the hook
-// runs is not lost.
+// One sleep on t's condition variable (g_k held, released while sleeping). On the thread set_blocked_hook names it sleeps 10 ms at most and
+// then calls the hook with g_k released, after a timeout AND after a wake: wait_synchronization wakes every waiter whenever any waitable
+// changes (notify_waitable_changed), and with a 120 Hz vsync event that is every 8.3 ms, so a timeout-only hook never ran, the window
+// thread stopped pumping and Windows closed the game as hung about 5 s later (Kirby above 60 fps, 2026-11-28). The hook throttles itself
+// (keyboard_service: every 8 ms). Every caller loops and re-checks its condition, so a wake that comes while the hook runs is not lost.
 void sleep_locked(KThread& t, DWORD ms) {
     void (*fn)() = g_blocked_fn.load(std::memory_order_acquire);
     if (fn && GetCurrentThreadId() == g_blocked_tid.load(std::memory_order_relaxed)) {
-        if (!SleepConditionVariableSRW(thread_cv(t), &g_k, std::min<DWORD>(ms, 10), 0)) {
-            ReleaseSRWLockExclusive(&g_k);
-            fn();
-            AcquireSRWLockExclusive(&g_k);
-        }
+        SleepConditionVariableSRW(thread_cv(t), &g_k, std::min<DWORD>(ms, 10), 0);
+        ReleaseSRWLockExclusive(&g_k);
+        fn();
+        AcquireSRWLockExclusive(&g_k);
         return;
     }
     SleepConditionVariableSRW(thread_cv(t), &g_k, ms, 0);
