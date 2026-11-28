@@ -8,6 +8,7 @@
 // Adapted from Ryujinx src/Ryujinx.HLE/HOS/Services/Am (MIT): the result codes, the LaunchParameterKind values, the preselected user
 // layout (AppletAE/Storage/StorageHelper.cs MakeLaunchParams) and the GamePlay recording command id.
 // Adapted from SuperMarioWonderRecomp runtime/src/svc_am.cpp (MIT): the window controller's applet resource user id.
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -556,8 +557,11 @@ constexpr uint32_t kAppletIdNetConnect = 0x0F;
 constexpr uint32_t kAppletIdMatchmake = 0x24;
 constexpr uint32_t kAppletIdPlayerSelect = 0x10;              // nn::applet::AppletId LibraryAppletPlayerSelect
 // LibraryAppletController (0x100000C): nn::hid::ShowControllerSupport (sdk 0x7500737900; Fortune's Weave at start-up). The player has the
-// PC's controls already, so it answers at once as a confirmed single player on player 1: the 12-byte ControllerSupportResultInfo
-// {s8 player count 1, 3 padding, u32 selected NpadId 0, u32 result 0 = Success} (Eden-NS2 applet_controller.cpp ConfigurationComplete).
+// PC's controls already, so it answers at once as confirmed: the 12-byte ControllerSupportResultInfo {s8 player count, 3 padding,
+// u32 selected NpadId 0, u32 result 0 = Success} (Eden-NS2 applet_controller.cpp ConfigurationComplete). The count is the players the hid
+// service has connected (one per gamepad where the game's input source seats them so), held within what the game asked for: the
+// ControllerSupportArg in the third storage starts with {s8 player_count_min, s8 player_count_max, u8 take over connection, u8 left
+// justify, u8 permit JoyDual, u8 single mode ...}.
 constexpr uint32_t kAppletIdController = 0x0C;
 // The player select's UiSettings (in data 1, 0xA0 bytes): u32 mode at 0 (nn::account::detail::StartPselApplet, sdk 0x75001844c0,
 // pushes it and pops a 0x18-byte {u64 result, Uid} answer whose result it returns). Mode 0 is ShowUserSelector; 2 is
@@ -879,8 +883,20 @@ void player_select_start(AppletState& a) {
 
 void controller_applet_start(AppletState& a) {
     auto out = std::make_shared<Bytes>(0xC, uint8_t{0});
-    (*out)[0] = 1;
-    NXLOG_I("am", "controller support applet 0x%x: answering one player on player 1, success", a.full_id);
+    std::shared_ptr<Bytes> arg = a.in_data.size() > 2 ? a.in_data[2] : nullptr;
+    int lo = 1, hi = 8;
+    bool single = false;
+    if (arg && arg->size() >= 6) {
+        const int amin = static_cast<int8_t>((*arg)[0]), amax = static_cast<int8_t>((*arg)[1]);
+        if (amax >= 1 && amax <= 8) hi = amax;
+        if (amin >= 1 && amin <= hi) lo = amin;
+        single = (*arg)[5] != 0;
+    }
+    const int connected = static_cast<int>(hid_connected_players());
+    const int count = single ? 1 : std::clamp(connected, lo, hi);
+    (*out)[0] = static_cast<uint8_t>(count);
+    NXLOG_I("am", "controller support applet 0x%x: answering %d player(s), success (%d connected, the game asked for %d..%d%s)", a.full_id,
+            count, connected, lo, hi, single ? ", single mode" : "");
     push_out(a, out);
     applet_finish(a);
 }

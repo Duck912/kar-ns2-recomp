@@ -1536,6 +1536,80 @@ void tab_controls(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
 
     pane_begin("tab_controls", bottom_h);
 
+    // Players (play_players.cpp): a game with several players gets one per gamepad, chosen here. Everything applies at once.
+    if (const PlayersStatus ps = players_status(); ps.enabled) {
+        card_group("玩家与手柄 (实时生效)", "Players (Live)");
+        bool multi = ps.multi;
+        if (card_toggle("pl_multi", "每个手柄一名玩家", "One player per gamepad",
+                        "开启：每个手柄控制各自的玩家（多人游戏）。关闭：所有手柄都控制玩家 1。",
+                        "On: every gamepad drives a player of its own (multiplayer). Off: every gamepad drives player 1.",
+                        &multi, false, true))
+            players_set_multi(multi);
+        if (ps.multi) {
+            // players shown: four, or as many as there are gamepads / stored choices, up to eight
+            int rows = 4;
+            for (int i = 4; i < kMaxPlayers; ++i)
+                if (ps.seat[i].pad[0] || std::strcmp(ps.seat[i].want, "auto") != 0 || ps.keyboard_player == i + 1) rows = i + 1;
+            if (ps.pad_count > rows) rows = std::min(ps.pad_count, static_cast<int>(kMaxPlayers));
+            {
+                static const char* const kKbZh[] = {"关闭", "玩家 1", "玩家 2", "玩家 3", "玩家 4", "玩家 5", "玩家 6", "玩家 7", "玩家 8"};
+                static const char* const kKbEn[] = {"Off", "Player 1", "Player 2", "Player 3", "Player 4", "Player 5", "Player 6", "Player 7", "Player 8"};
+                int kb = std::clamp(ps.keyboard_player, 0, rows);
+                if (card_choice("pl_kb", "键盘和鼠标", "Keyboard and mouse",
+                                "键盘和鼠标控制哪名玩家。可以和手柄共用同一名玩家。",
+                                "The player the keyboard and mouse drive. It can share a player with a gamepad.",
+                                &kb, kKbZh, kKbEn, rows + 1, false, true))
+                    players_set_keyboard(kb);
+            }
+            for (int i = 0; i < rows; ++i) {
+                const PlayersStatus::Seat& seat = ps.seat[i];
+                const bool keys_here = ps.keyboard_player == i + 1;
+                // the choices: Automatic, None, every open gamepad, and the stored one while it is unplugged
+                std::vector<std::string> values{"auto", "none"}, names;
+                {
+                    std::string a = tr("自动", "Automatic");
+                    if (!std::strcmp(seat.want, "auto")) {
+                        if (seat.pad[0]) a += std::string(": ") + seat.pad;
+                        else if (!keys_here) a += tr(" (空)", " (empty)");
+                    }
+                    names.push_back(a);
+                    names.push_back(keys_here ? tr("仅键盘", "Keyboard only") : tr("无", "None"));
+                }
+                for (int k = 0; k < ps.pad_count; ++k) {
+                    values.push_back(ps.pads[k].key);
+                    names.push_back(ps.pads[k].key);
+                }
+                int idx = -1;
+                for (size_t k = 0; k < values.size(); ++k)
+                    if (values[k] == seat.want) idx = static_cast<int>(k);
+                if (idx < 0) {
+                    values.push_back(seat.want);
+                    names.push_back(std::string(seat.want) + tr(" (未连接)", " (not connected)"));
+                    idx = static_cast<int>(values.size()) - 1;
+                }
+                char id[16], lzh[32], len[32];
+                std::snprintf(id, sizeof id, "pl_seat%d", i);
+                std::snprintf(lzh, sizeof lzh, "玩家 %d", i + 1);
+                std::snprintf(len, sizeof len, "Player %d", i + 1);
+                if (card_choice_vec(id, lzh, len,
+                                    "自动：手柄连接后立即占用编号最小的空位，拔出前一直保留。也可以指定某个手柄，或不让手柄使用这名玩家。有些游戏只在启动时检测手柄：请在启动游戏前连接好。",
+                                    "Automatic: a gamepad takes the lowest free player as soon as it is connected and keeps the seat until it is "
+                                    "unplugged. Or pick a gamepad for this player, or keep gamepads off it. Some games only look for controllers "
+                                    "when they start: connect them before starting the game.",
+                                    &idx, names))
+                    players_set_seat(i, values[static_cast<size_t>(idx)].c_str());
+            }
+            if (ps.pad_count == 0)
+                ImGui::TextColored(kDimText, "%s", tr("未检测到手柄。", "No gamepad detected."));
+            else {
+                int waiting = 0;
+                for (int k = 0; k < ps.pad_count; ++k) waiting += ps.pads[k].player < 0 ? 1 : 0;
+                if (waiting)
+                    ImGui::TextColored(kDimText, tr("%d 个手柄没有空位。", "%d gamepad(s) without a free player."), waiting);
+            }
+        }
+    }
+
     card_group("手柄参数设置 (应用后实时生效)", "Gamepad Tuning (Live)");
     if (card_toggle("abxy_lbl", "按键按标识映射 (Xbox A = Switch A)", "Buttons by label (A=A)",
                     "开启：Xbox 手柄下键 A 对应 Switch A（确认）、右键 B 对应取消。关闭：按任天堂物理位置，右键对应 A（确认）、下键对应 B（取消）。",

@@ -269,12 +269,15 @@ struct G {
     // pads
     uint64_t last_rumble_ns = 0;
     uint16_t rumble_lo = 0, rumble_hi = 0;
+    uint64_t seat_rumble_ns[kMaxPlayers] = {};
+    uint16_t seat_rumble[kMaxPlayers][2] = {};   // external input source: what each player's pads were last sent (low, high)
 
     // present mode requested by the page, applied on the presenting thread
     std::atomic<int> want_present{-1};
 
     // vibration from the game (hid thread) -> pads (main thread)
-    std::atomic<float> vib[2][2] = {};   // [hand][low, high] amplitude
+    std::atomic<float> vib[2][2] = {};   // player 1: [hand][low, high] amplitude
+    std::atomic<float> seat_vib[kMaxPlayers][2][2] = {};   // every player (0 = player 1, the same values as vib)
 
     // external input source bridge (xc2_boot's LiveInput): lock-free pad config & pad state -> F1 menu/monitor
     std::atomic<bool> pad_cfg_label_abxy{false};
@@ -558,8 +561,13 @@ bool screenshot_provider(const char* path, void*) {
 }
 
 void vib_sink(uint32_t slot, int hand, const hid::VibrationValue& v, void*) {
-    if (slot != 0 || hand < 0 || hand > 1) return;
+    if (hand < 0 || hand > 1) return;
+    if (slot == hid::kNpadSlotHandheld) slot = 0;   // the handheld pad is player 1's
+    if (slot >= static_cast<uint32_t>(kMaxPlayers)) return;
     G& st = g();
+    st.seat_vib[slot][hand][0].store(v.amp_low);
+    st.seat_vib[slot][hand][1].store(v.amp_high);
+    if (slot != 0) return;
     st.vib[hand][0].store(v.amp_low);
     st.vib[hand][1].store(v.amp_high);
 }
@@ -1209,21 +1217,31 @@ void keyboard_service() {
             const uint64_t mask = st.overlay->set_menu_pad(eb, elx, ely);
             st.ext_menu_mask.store(mask, std::memory_order_relaxed);
         }
-        uint16_t lo = 0, hi = 0;
-        {
-            const float l = std::max(st.vib[0][0].load(), st.vib[1][0].load());
-            const float h = std::max(st.vib[0][1].load(), st.vib[1][1].load());
-            map_rumble(l, h, st.settings.pad, &lo, &hi);
+        // Each player's vibration goes to the pads on that player's seat (play_players.cpp; with one player per pad off, every pad is player 1's).
+        uint16_t want[kMaxPlayers][2] = {};
+        bool send[kMaxPlayers] = {};
+        bool any_send = false;
+        for (int p = 0; p < kMaxPlayers; ++p) {
+            const float l = std::max(st.seat_vib[p][0][0].load(), st.seat_vib[p][1][0].load());
+            const float h = std::max(st.seat_vib[p][0][1].load(), st.seat_vib[p][1][1].load());
+            map_rumble(l, h, st.settings.pad, &want[p][0], &want[p][1]);
+            const bool changed = want[p][0] != st.seat_rumble[p][0] || want[p][1] != st.seat_rumble[p][1];
+            send[p] = changed || ((want[p][0] || want[p][1]) && now - st.seat_rumble_ns[p] > 100 * kMs);
+            any_send = any_send || send[p];
         }
-        const bool rumble_changed = lo != st.rumble_lo || hi != st.rumble_hi;
-        const bool rumble_refresh = (lo || hi) && now - st.last_rumble_ns > 100 * kMs;
-        if (rumble_changed || rumble_refresh) {
-            input::GamepadInfo infos[8];
-            const size_t n = input::gamepad_list(infos, 8);
-            for (size_t i = 0; i < n; ++i) platform::gamepad_rumble(infos[i].id, lo, hi, 250);
-            st.rumble_lo = lo;
-            st.rumble_hi = hi;
-            st.last_rumble_ns = now;
+        if (any_send) {
+            input::GamepadInfo infos[16];
+            const size_t n = input::gamepad_list(infos, 16);
+            for (size_t i = 0; i < n; ++i) {
+                const int p = player_of_pad(infos[i].id);
+                if (p >= 0 && p < kMaxPlayers && send[p]) platform::gamepad_rumble(infos[i].id, want[p][0], want[p][1], 250);
+            }
+            for (int p = 0; p < kMaxPlayers; ++p)
+                if (send[p]) {
+                    st.seat_rumble[p][0] = want[p][0];
+                    st.seat_rumble[p][1] = want[p][1];
+                    st.seat_rumble_ns[p] = now;
+                }
         }
     }
 }

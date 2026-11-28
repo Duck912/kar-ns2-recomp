@@ -918,24 +918,39 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
     // gamepad: play mode pumps SDL's event queue on the window-owning main thread (play.cpp keyboard_service),
     // which keeps pad discovery and state fresh without cross-thread SDL_PollEvent races.
     const nxrt::play::LivePadConfig pcfg = nxrt::play::live_pad_config();
-    int px = 0, py = 0, prx = 0, pry = 0;
-    uint64_t pb = 0;
+    // One accumulator per Switch player. Which pad feeds which player is play mode's call (nxrt/play.h players_assign): without
+    // players_enable() every pad lands on player 1 and the result is the merge this always did; with it (Kirby) each pad has a
+    // player of its own, chosen on the F1 Controls page.
+    constexpr int kSeats = nxrt::play::kMaxPlayers;
+    struct Seat { int px = 0, py = 0, prx = 0, pry = 0; uint64_t pb = 0; };
+    Seat seats[kSeats];
     uint32_t raw_buttons = 0;   // the SDL button mask as the pads report it (XC2_PAD_DEBUG)
     uint32_t raw_unmapped = 0;  // the device's own mask, before SDL's gamepad mapping
-    if (nxrt::input::gamepad_count()) {
+    nxrt::play::PlayerAssign assign;
+    {
         // SDL hands a pad that went away and came back a NEW instance id (a power-save drop, a Bluetooth hiccup, the
         // window losing the foreground and getting it again: the log shows "gamepad 3 added ... removed ... gamepad 4
         // added ..."). A cached id nothing answers to means no pad input for the rest of the run, which reads as "the
-        // controller stopped working although it is fine", so keep the cached id only while the list still has it.
-        nxrt::input::GamepadInfo list[8];
-        const size_t n = nxrt::input::gamepad_list(list, 8);
-        // Poll EVERY pad and merge the results; never let the first entry of the list veto the rest. Virtual Desktop
-        // (and similar software) installs an "XBOX Synthetic Gamepad" that enumerates BEFORE the real pad and answers
-        // every poll with zeros - taking list[0] then reads as "the controller is dead" while it is perfectly fine
-        // (HANDOVER 40.43). Merging also survives SDL handing a re-attached pad a new instance id.
+        // controller stopped working although it is fine", so the list is read anew at every poll.
+        constexpr size_t kPads = 16;
+        nxrt::input::GamepadInfo list[kPads];
+        const size_t n = nxrt::input::gamepad_count() ? nxrt::input::gamepad_list(list, kPads) : 0;
+        // Poll EVERY pad; never let the first entry of the list veto the rest. Virtual Desktop (and similar software)
+        // installs an "XBOX Synthetic Gamepad" that enumerates BEFORE the real pad and answers every poll with zeros -
+        // taking list[0] then reads as "the controller is dead" while it is perfectly fine (HANDOVER 40.43). With every pad
+        // on player 1 the results are merged; with a player per pad a silent pad never takes a seat (it joins at its first
+        // input), so the real one still becomes player 1.
+        Seat pads[kPads];
+        bool polled[kPads] = {}, active[kPads] = {};
+        nxrt::play::GamepadInfoRef refs[kPads];
         for (size_t i = 0; i < n; ++i) {
+            refs[i].id = list[i].id;
+            refs[i].name = list[i].name;
             nxrt::platform::GamepadRaw raw;
             if (!nxrt::platform::gamepad_poll(list[i].id, &raw)) continue;
+            polled[i] = true;
+            Seat& o = pads[i];
+            uint64_t& pb = o.pb;
             // SDL's gamepad mapping can report axes but no buttons at all (a synthetic pad, or a device it has no mapping for):
             // then the unmapped mask is the only thing left, so fall back to it (HANDOVER 86.11). The bit positions differ:
             // SDL's gamepad order has BACK 4 / START 6 / LB 9 / RB 10 / L3 7 / R3 8, a device's own order is the HID one
@@ -986,21 +1001,30 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             }
             if (raw.axes[4] > 8000) pb |= btn(kBtnZL);
             if (raw.axes[5] > 8000) pb |= btn(kBtnZR);
-            // sticks: keep the largest deflection any pad reports, so a second (silent) pad cannot zero a real one
-            if (raw.axes[0] * raw.axes[0] > px * px) px = raw.axes[0];
-            { const int v = -raw.axes[1]; if (v * v > py * py) py = v; }   // SDL y is down-positive, hid y is up-positive
-            if (raw.axes[2] * raw.axes[2] > prx * prx) prx = raw.axes[2];
-            { const int v = -raw.axes[3]; if (v * v > pry * pry) pry = v; }
+            o.px = raw.axes[0];
+            o.py = -raw.axes[1];   // SDL y is down-positive, hid y is up-positive
+            o.prx = raw.axes[2];
+            o.pry = -raw.axes[3];
+            // "has input": a button, or a stick pushed well past any resting drift. It is what seats a pad on a free player.
+            auto pushed = [](int x, int y) { return static_cast<long long>(x) * x + static_cast<long long>(y) * y > 16000ll * 16000ll; };
+            active[i] = pb != 0 || pushed(o.px, o.py) || pushed(o.prx, o.pry);
         }
-        // What the pad reports, before anything is applied: the F1 calibration shows it and stores the rest position.
-        nxrt::play::publish_raw_left_stick(static_cast<float>(px) / 32767.0f, static_cast<float>(py) / 32767.0f);
-        // A worn stick rests off zero, and a radial dead zone cannot fix that: it removes the small signal but the axis
-        // still leans one way, so "push back" becomes a slow walk (issue #76). Subtract the measured centre first.
-        nxrt::play::publish_raw_right_stick(static_cast<float>(prx) / 32767.0f, static_cast<float>(pry) / 32767.0f);
-        px = std::clamp(px - pcfg.ls_center_x, -32767, 32767);
-        py = std::clamp(py - pcfg.ls_center_y, -32767, 32767);
-        prx = std::clamp(prx - pcfg.rs_center_x, -32767, 32767);
-        pry = std::clamp(pry - pcfg.rs_center_y, -32767, 32767);
+        nxrt::play::players_assign(refs, n, active, &assign);
+        for (size_t i = 0; i < n; ++i) {
+            const int si = assign.seat[i];
+            if (!polled[i] || si < 0 || si >= kSeats) continue;
+            Seat& t = seats[si];
+            const Seat& o = pads[i];
+            t.pb |= o.pb;
+            // sticks: keep the largest deflection any pad of this player reports, so a second (silent) pad cannot zero a real one
+            if (o.px * o.px > t.px * t.px) t.px = o.px;
+            if (o.py * o.py > t.py * t.py) t.py = o.py;
+            if (o.prx * o.prx > t.prx * t.prx) t.prx = o.prx;
+            if (o.pry * o.pry > t.pry * t.pry) t.pry = o.pry;
+        }
+        // What player 1's pad reports, before anything is applied: the F1 calibration shows it and stores the rest position.
+        nxrt::play::publish_raw_left_stick(static_cast<float>(seats[0].px) / 32767.0f, static_cast<float>(seats[0].py) / 32767.0f);
+        nxrt::play::publish_raw_right_stick(static_cast<float>(seats[0].prx) / 32767.0f, static_cast<float>(seats[0].pry) / 32767.0f);
         auto apply_deadzone = [](int &sx, int &sy, float dz) {
             const float fx = static_cast<float>(sx) / 32767.0f;
             const float fy = static_cast<float>(sy) / 32767.0f;
@@ -1010,12 +1034,32 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             sx = std::clamp(static_cast<int>(std::lround(fx * sc * 32767.0f)), -32767, 32767);
             sy = std::clamp(static_cast<int>(std::lround(fy * sc * 32767.0f)), -32767, 32767);
         };
-        apply_deadzone(px, py, pcfg.stick_deadzone);
-        apply_deadzone(prx, pry, pcfg.right_deadzone);
-        if (prx || pry) {
-            prx = std::clamp(static_cast<int>(std::lround(static_cast<float>(prx) * pcfg.look_sens)), -32767, 32767);
-            pry = std::clamp(static_cast<int>(std::lround(static_cast<float>(pry) * pcfg.look_sens)), -32767, 32767);
-            if (pcfg.invert_y) pry = -pry;
+        for (int si = 0; si < kSeats; ++si) {
+            Seat& t = seats[si];
+            // A worn stick rests off zero, and a radial dead zone cannot fix that: it removes the small signal but the axis
+            // still leans one way, so "push back" becomes a slow walk (issue #76). Subtract the measured centre first. The
+            // centre was measured on player 1's pad, so it is only applied there.
+            const bool cal = si == 0 && assign.seated[0];
+            t.px = std::clamp(t.px - (cal ? pcfg.ls_center_x : 0), -32767, 32767);
+            t.py = std::clamp(t.py - (cal ? pcfg.ls_center_y : 0), -32767, 32767);
+            t.prx = std::clamp(t.prx - (cal ? pcfg.rs_center_x : 0), -32767, 32767);
+            t.pry = std::clamp(t.pry - (cal ? pcfg.rs_center_y : 0), -32767, 32767);
+            apply_deadzone(t.px, t.py, pcfg.stick_deadzone);
+            apply_deadzone(t.prx, t.pry, pcfg.right_deadzone);
+            if (t.prx || t.pry) {
+                t.prx = std::clamp(static_cast<int>(std::lround(static_cast<float>(t.prx) * pcfg.look_sens)), -32767, 32767);
+                t.pry = std::clamp(static_cast<int>(std::lround(static_cast<float>(t.pry) * pcfg.look_sens)), -32767, 32767);
+                if (pcfg.invert_y) t.pry = -t.pry;
+            }
+        }
+    }
+    // Players 2..8 are connected while a pad sits on them or the keyboard drives them; player 1 always is (set at start). A
+    // pad that leaves takes its player with it, which is what the game's own "controller disconnected" handling expects.
+    for (int si = 1; si < kSeats; ++si) {
+        NpadInput &p = out.npad[si];
+        if (assign.seated[si] || (assign.multi && assign.keyboard_seat == si)) {
+            p.connected = true;
+            p.style = NpadStyle::FullKey;
         }
     }
     // XC2_PAD_DEBUG: what the pads report BEFORE the mapping, logged when the raw button mask changes (and every 3 s while a
@@ -1027,13 +1071,19 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
         static uint64_t last_ns = 0;
         static uint32_t shown = 0;
         const uint64_t now = nxrt::platform::ticks_ns();
-        const bool moved = px || py || prx || pry;
+        bool moved = false;
+        for (const Seat& t : seats) moved = moved || t.px || t.py || t.prx || t.pry;
         if (raw_buttons != last_mask || (moved && now - last_ns > 3000000000ull)) {
             last_mask = raw_buttons;
             last_ns = now;
-            if (shown++ < 400)
-                NXLOG_I("input", "pad raw: mask=0x%x (unmapped 0x%x) pads=%zu mapped=0x%llx sticks %d,%d %d,%d",
-                        raw_buttons, raw_unmapped, nxrt::input::gamepad_count(), static_cast<unsigned long long>(pb), px, py, prx, pry);
+            for (int si = 0; si < kSeats && shown < 400; ++si) {
+                const Seat& t = seats[si];
+                if (si != 0 && !assign.seated[si]) continue;
+                ++shown;
+                NXLOG_I("input", "pad raw: mask=0x%x (unmapped 0x%x) pads=%zu player %d mapped=0x%llx sticks %d,%d %d,%d",
+                        raw_buttons, raw_unmapped, nxrt::input::gamepad_count(), si + 1, static_cast<unsigned long long>(t.pb), t.px, t.py,
+                        t.prx, t.pry);
+            }
         }
     }
     // XC2_PAD_SWAP=1: diagnostic. Map the four face buttons onto the four direction bits, so "pressing A moves the cursor up"
@@ -1041,27 +1091,49 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
     // XC2_PAD_ALL=1: diagnostic. Any face button also sets EVERY button bit 0..15, so one press tells "the guest's confirm bit is
     // somewhere in 0..15" apart from "the guest never looks at this field" (HANDOVER 86.13).
     static const bool pad_all = std::getenv("XC2_PAD_ALL") != nullptr;
-    if (pad_all && (pb & (btn(kBtnA) | btn(kBtnB) | btn(kBtnX) | btn(kBtnY)))) pb |= 0xffffffull;   // 0..23: buttons and stick directions
     static const bool pad_swap = std::getenv("XC2_PAD_SWAP") != nullptr;
-    if (pad_swap) {
-        const uint64_t face = pb & (btn(kBtnA) | btn(kBtnB) | btn(kBtnX) | btn(kBtnY));
-        if (face & btn(kBtnA)) pb |= btn(kBtnUp);
-        if (face & btn(kBtnB)) pb |= btn(kBtnDown);
-        if (face & btn(kBtnX)) pb |= btn(kBtnLeft);
-        if (face & btn(kBtnY)) pb |= btn(kBtnRight);
+    for (Seat& t : seats) {
+        uint64_t& pb = t.pb;
+        if (pad_all && (pb & (btn(kBtnA) | btn(kBtnB) | btn(kBtnX) | btn(kBtnY)))) pb |= 0xffffffull;   // 0..23: buttons and stick directions
+        if (pad_swap) {
+            const uint64_t face = pb & (btn(kBtnA) | btn(kBtnB) | btn(kBtnX) | btn(kBtnY));
+            if (face & btn(kBtnA)) pb |= btn(kBtnUp);
+            if (face & btn(kBtnB)) pb |= btn(kBtnDown);
+            if (face & btn(kBtnX)) pb |= btn(kBtnLeft);
+            if (face & btn(kBtnY)) pb |= btn(kBtnRight);
+        }
     }
-    const uint64_t b_all = kb | pb;
-    const int sx = kx ? kx : px, sy = ky ? ky : py, rx = klx ? klx : prx, ry = kly ? kly : pry;
-    const uint64_t menu_mask = nxrt::play::note_external_pad(b_all, sx, sy, rx, ry);
+    // The keyboard and mouse drive one player (player 1 unless the F1 page says otherwise); a held key wins over that player's stick.
+    struct Final { uint64_t b = 0; int sx = 0, sy = 0, rx = 0, ry = 0; };
+    Final fin[kSeats];
+    Final menu;      // every player's input merged: any pad opens and steers the F1 menu
+    for (int si = 0; si < kSeats; ++si) {
+        const Seat& t = seats[si];
+        const bool keys = assign.keyboard_seat == si;
+        Final& f = fin[si];
+        f.b = t.pb | (keys ? kb : 0);
+        f.sx = (keys && kx) ? kx : t.px;
+        f.sy = (keys && ky) ? ky : t.py;
+        f.rx = (keys && klx) ? klx : t.prx;
+        f.ry = (keys && kly) ? kly : t.pry;
+        menu.b |= f.b;
+        if (!menu.sx && !menu.sy) { menu.sx = f.sx; menu.sy = f.sy; }
+        if (!menu.rx && !menu.ry) { menu.rx = f.rx; menu.ry = f.ry; }
+    }
+    const uint64_t menu_mask = nxrt::play::note_external_pad(menu.b, menu.sx, menu.sy, menu.rx, menu.ry);
     if (menu_blocked) return;
-    const uint64_t b = b_all & ~menu_mask;
-    if (!b && !sx && !sy && !rx && !ry) return;
-    // player 1 and the handheld entry the service also fills (XC2 asks for both)
-    for (uint32_t slot : {0u, 9u}) {
-        NpadInput &p = out.npad[slot];
-        p.buttons |= b;
-        if (sx || sy) { p.left.x = sx; p.left.y = sy; }
-        if (rx || ry) { p.right.x = rx; p.right.y = ry; }
+    for (int si = 0; si < kSeats; ++si) {
+        const Final& f = fin[si];
+        const uint64_t b = f.b & ~menu_mask;
+        if (!b && !f.sx && !f.sy && !f.rx && !f.ry) continue;
+        // player 1 also fills the handheld entry (XC2 asks for both)
+        for (uint32_t slot : {static_cast<uint32_t>(si), 9u}) {
+            if (slot == 9u && si != 0) continue;
+            NpadInput &p = out.npad[slot];
+            p.buttons |= b;
+            if (f.sx || f.sy) { p.left.x = f.sx; p.left.y = f.sy; }
+            if (f.rx || f.ry) { p.right.x = f.rx; p.right.y = f.ry; }
+        }
     }
 }
 
@@ -3306,6 +3378,7 @@ int main(int argc, char **argv) {
         };
         env_default("NXRT_RENDER_SCALE_CARD", "1");
         env_default("NXRT_FPS_CARD", "1");
+        nxrt::play::players_enable(true);   // a Switch player per gamepad, set up on the F1 Controls page ([players] in nxrt.ini)
         kar_apply_fps();
         if (g_kar_fps_target.load() > 60 && nxrt::config_get_bool("kar", "fps_overlap", false)) {
             char lag[32];

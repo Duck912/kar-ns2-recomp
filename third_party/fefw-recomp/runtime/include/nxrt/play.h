@@ -20,6 +20,7 @@
 //   game_base = 0x7100000000    base of the game's main module
 //   log_status = 0              1: one status line per second in the log (context, aim state, input counts)
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -92,6 +93,45 @@ uint64_t note_external_pad(uint64_t buttons, int lx, int ly, int rx, int ry);
 // show it and the player can see how far the rest position has drifted (issue #76).
 void publish_raw_left_stick(float x, float y);
 void publish_raw_right_stick(float x, float y);
+
+// ---- players: one Switch player per gamepad (play_players.cpp) -------------------------------------------------------------------------
+// A game whose boot code calls players_enable() gets every gamepad on a player of its own instead of all of them merged into player 1,
+// and a Players section on the F1 Controls page. The choices live in nxrt.ini:
+//   [players] mode = multi | single      single: every gamepad drives player 1 (the behaviour without players_enable)
+//   [players] keyboard = 1..8 | off      the player the keyboard and mouse drive
+//   [players] p1 .. p8 = auto | none | <gamepad>   auto: gamepads take the lowest free player as soon as they are detected and keep
+//                                        the seat until unplugged; <gamepad>: that device by name ("Name", "Name #2" for a second one)
+// A gamepad's first input moves it ahead of gamepads that never had any, so a virtual pad that answers every poll with zeros ends up
+// behind the ones people hold.
+constexpr int kMaxPlayers = 8;
+struct GamepadInfoRef { uint32_t id = 0; const char* name = ""; };
+struct PlayerAssign {
+    bool multi = false;
+    int keyboard_seat = 0;              // 0-based player the keyboard drives, -1 = none
+    int seat[16] = {};                  // per list entry: 0-based player, -1 = not seated
+    bool seated[kMaxPlayers] = {};      // a gamepad sits on this player
+};
+void players_enable(bool on);           // the game supports several players; before play::start or right after it
+bool players_enabled();
+// The input source calls this at every poll with the open gamepads (at most 16) and whether each one has input right now.
+void players_assign(const GamepadInfoRef* list, size_t n, const bool* active, PlayerAssign* out);
+int player_of_pad(uint32_t id);         // 0-based seat as of the last players_assign, -1 = none; any thread
+
+struct PlayersStatus {
+    bool enabled = false, multi = false;
+    int keyboard_player = 1;            // 1-based, 0 = off
+    struct Seat {
+        char want[96] = "auto";         // the stored choice: "auto", "none" or a gamepad key
+        char pad[96] = "";              // the gamepad sitting here now (its key), empty = none
+    } seat[kMaxPlayers];
+    int pad_count = 0;
+    struct Pad { char key[96] = ""; int player = -1; } pads[16];   // every open gamepad and its 0-based seat
+};
+PlayersStatus players_status();
+// The F1 page's setters: applied at once and written to nxrt.ini.
+void players_set_multi(bool multi);
+void players_set_keyboard(int player);                 // 1-based, 0 = off
+void players_set_seat(int player, const char* want);   // 0-based player; "auto", "none" or a gamepad key
 
 // Counters for the tests and the log.
 struct Stats {

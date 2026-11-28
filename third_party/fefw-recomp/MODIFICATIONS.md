@@ -285,3 +285,8 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
   - `runtime/src/services/vi_nv.cpp`, `runtime/include/nxrt/services_api.h`, `runtime/src/core/switch2.cpp`: `viapi::set_vsync_keep_pending()`, the opt-in `TryWaitSystemEvent` override for the vsync event (`[kar] fps_keep_pending`), and the `NXRT_VSYNC_TRACE` wait tracer.
   - `runtime/src/gfx/play/play_ui.cpp`: Frame rate card (`NXRT_FPS_CARD=1`, `[kar] fps`).
   - `runtime/src/kernel/kernel_sync.cpp`: the blocked-thread hook (window pump) runs after every wake, not only when the 10 ms slice times out; with a 120 Hz vsync the slice never timed out and Windows closed the game as hung.
+- **2026-11-28 (players: one Switch player per gamepad):**
+  - `runtime/src/gfx/play/play_players.cpp`, `runtime/include/nxrt/play.h`: `players_enable()` / `players_assign()` / `players_status()` and setters: each gamepad sits on a player of its own (`[players] mode`, `keyboard`, `p1`..`p8` = `auto` | `none` | a gamepad name in nxrt.ini). Automatic seats a gamepad on the lowest free player when it is detected; its first input moves it ahead of gamepads that never had any.
+  - `runtime/src/gfx/play/play.cpp`: vibration per player, sent to the gamepads on that player's seat.
+  - `runtime/src/gfx/play/play_ui.cpp`: Players section on the F1 Controls page (one player per gamepad, keyboard player, a gamepad per player).
+  - `runtime/src/services/{am.cpp,hid.cpp,services_internal.h}`: the controller support applet answers with the connected players within the game's minimum and maximum (`hid_connected_players()`); the hid service logs supported style / id changes and each npad entry's style change.

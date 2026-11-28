@@ -366,6 +366,9 @@ void sample_npad(HidState& s, uint8_t* host, uint32_t idx, const InputSnapshot& 
     const uint32_t tag = on ? wanted : 0;
     if (tag != s.last_tag[idx]) {
         apply_style(e, tag, in);
+        // one line per change: a pad the source connected that the game's supported styles or ids leave out shows here as "not shown"
+        NXLOG_I("hid", "npad entry %u: style tag 0x%x -> 0x%x (source %s style tag 0x%x, supported styles 0x%x, supported entries 0x%x)", idx,
+                s.last_tag[idx], tag, in.connected ? "connected" : "not connected", wanted, s.supported_styles, s.supported_index_mask);
         s.last_tag[idx] = tag;
         s.style_event[idx].signal();
     }
@@ -845,6 +848,7 @@ void setup_hid(ipc::Service& svc) {
     // ---- npads
     svc.add_cmd(100, "SetSupportedNpadStyleSet", [](ipc::Request& req, ipc::Response&) -> uint32_t {
         std::lock_guard<std::mutex> lk(st().mu);
+        if (st().supported_styles != req.arg<uint32_t>(0)) NXLOG_I("hid", "SetSupportedNpadStyleSet: 0x%x", req.arg<uint32_t>(0));
         st().supported_styles = req.arg<uint32_t>(0);
         return 0;
     });
@@ -864,6 +868,7 @@ void setup_hid(ipc::Service& svc) {
             if (idx >= 0) mask |= 1u << idx;
         }
         std::lock_guard<std::mutex> lk(st().mu);
+        if (mask != st().supported_index_mask) NXLOG_I("hid", "SetSupportedNpadIdType: %u ids, entry mask 0x%x (players 1..8 = bits 0..7, handheld bit 8)", n, mask);
         st().supported_index_mask = mask;
         return 0;
     });
@@ -883,6 +888,7 @@ void setup_hid(ipc::Service& svc) {
         std::lock_guard<std::mutex> lk(st().mu);
         const uint32_t h = st().style_event[idx].new_handle();
         if (!h) return kResultNoHandle;
+        NXLOG_I("hid", "AcquireNpadStyleSetUpdateEventHandle: entry %d", idx);
         st().style_event[idx].signal();   // games expect it signalled after this call (Ryujinx)
         rsp.out_copy.push_back(h);
         return 0;
@@ -1318,6 +1324,14 @@ void hid_reset() {
     } else {
         s.shm.reset();   // created again on first use
     }
+}
+
+uint32_t hid_connected_players() {
+    HidState& s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 8; ++i) n += s.connected[i] ? 1u : 0u;
+    return n;
 }
 
 void hid_sample_once() {

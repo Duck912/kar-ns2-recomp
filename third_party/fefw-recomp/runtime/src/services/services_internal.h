@@ -24,6 +24,9 @@ std::shared_ptr<ipc::Service> make_iface(const char* name, const std::function<v
 // slot (0..9), hand 0 = left or the only device, 1 = right. Does nothing when no sink is registered.
 void vibration_dispatch(uint32_t npad_slot, int hand, const nxrt::hid::VibrationValue& v);
 
+// hid.cpp: the players (npad ids 0..7) connected as of the last sample; the controller support applet answers with it.
+uint32_t hid_connected_players();
+
 void register_fs();          void fs_reset();          // fs.cpp          fsp-srv (+ fsp-ldr, fsp-pr stubs)
 void register_settings();    void settings_reset();    // settings.cpp    set, set:sys
 void register_time();        void time_reset();        // time.cpp        time:u, time:a, time:s, time:r
