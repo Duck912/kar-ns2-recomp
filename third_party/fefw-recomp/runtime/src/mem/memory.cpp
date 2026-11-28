@@ -967,10 +967,14 @@ bool heap_offset_of(uint64_t addr, uint64_t* offset) {
 // ---------------------------------------------------------------------------------------------------------------------
 // vm map (svcQueryMemory)
 
+std::atomic<uint64_t> g_vm_gen{1};
+uint64_t vm_generation() { return g_vm_gen.load(std::memory_order_acquire); }
+
 void vm_set(uint64_t addr, uint64_t size, uint32_t state, uint32_t perm) {
     if (size == 0 || addr + size < addr) return;
     const uint64_t end = addr + size;
     std::lock_guard lk(g_vm_mu);
+    g_vm_gen.fetch_add(1, std::memory_order_acq_rel);
     // Cut every block that overlaps [addr, end); the parts outside the new range stay.
     auto it = g_vm.lower_bound(addr);
     if (it != g_vm.begin()) {

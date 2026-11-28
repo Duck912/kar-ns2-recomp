@@ -104,5 +104,6 @@ struct VmInfo {
 };
 void vm_set(uint64_t addr, uint64_t size, uint32_t state, uint32_t perm);   // perm: bit0 R, bit1 W, bit2 X
 VmInfo vm_query(uint64_t addr);                 // the block containing addr, or the free gap around it
+uint64_t vm_generation();                       // changes with every vm_set (a cache of vm_query answers is valid while it stays)
 
 }  // namespace nxrt::mem

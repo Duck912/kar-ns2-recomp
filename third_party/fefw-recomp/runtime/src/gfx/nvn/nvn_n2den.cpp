@@ -131,6 +131,27 @@ void* MapView(void*, uint64_t address, uint64_t size, void** view) {
     return static_cast<uint8_t*>(v) + delta;
 }
 void UnmapView(void*, void* view) { mem::heap_private_view_unmap(view); }
+// Is guest (= host) address `va` mapped and readable, and up to where (exclusive)? From the runtime's own memory map, without
+// VirtualQuery: the NVN-HLE replay asks this for every page of a pool it imports or checks (a VirtualQuery each was ~97% of the replay
+// thread in Kirby's races, 2026-11-28). Heap pages count only where the heap's page table says committed read-write (lazy commit).
+bool QueryMapped(void*, uint64_t va, uint64_t* end) {
+    const mem::VmInfo b = mem::vm_query(va);
+    if (b.state == mem::kMemFree || b.state == mem::kMemInaccessible || b.state == mem::kMemIo || (b.perm & 1) == 0) return false;
+    const uint64_t page = va & ~uint64_t{0xfff};
+    uint64_t e = b.addr + b.size;
+    if (b.state == mem::kMemHeap) {
+        // the whole rest of the block when the table says so, else just this page (or nothing)
+        const int all = mem::heap_rw_pages(page, e - page);
+        if (all != 1) {
+            const int one = mem::heap_rw_pages(page, 0x1000);
+            if (one != 1) return false;
+            e = page + 0x1000;
+        }
+    }
+    *end = e;
+    return true;
+}
+uint64_t MappingGeneration(void*) { return mem::vm_generation() + mem::heap_epoch(); }
 
 // The player's NVN-HLE choices ([nvnhle] in nxrt.ini, written by the settings page), set before Start reads them.
 void ApplyConfiguredSettings() {
@@ -364,6 +385,10 @@ bool start(const StartDesc& desc, std::string* error) {
     info.host.sleep_guest_ns = SleepNs;
     info.host.map_view = MapView;
     info.host.unmap_view = UnmapView;
+    if (nxrt::config_get_bool("nvnhle", "fast_mapping_query", true)) {   // NXRT_NVNHLE_FAST_MAPPING_QUERY=0: VirtualQuery as before
+        info.host.query_mapped = QueryMapped;
+        info.host.mapping_generation = MappingGeneration;
+    }
     std::string err;
     ApplyConfiguredSettings();
     splash::g_owner = static_cast<HWND>(desc.native_window);
