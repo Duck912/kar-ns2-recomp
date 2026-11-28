@@ -81,3 +81,7 @@ inline 7104c3de00   # ldp w9, w8, [x29, #0x18]: the window maximum (+0x18 height
 inline 7105b60ad8   # stp x9, x8, [x29, #-0xb0] (x9; the DLSS layer's input textures, main+0x5b60a80)
 inline 7105b6790c   # str x20, [x8]
 inline 7105b742a8   # stp x9, x8, [sp, #0x28]
+
+# The game's frame limiter (f_7100fb22fc) reads its target rate here: ldr d8, [x8] (x21 = the settings object). An inline hook puts
+# the F1 frame rate ([kar] fps > 60) there, since the game writes 60 back every frame.
+inline 7100fb2350   # ldr d8, [x8]: target rate of the frame limiter

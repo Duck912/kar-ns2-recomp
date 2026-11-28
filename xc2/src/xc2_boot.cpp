@@ -3439,6 +3439,17 @@ int main(int argc, char **argv) {
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
     if (game_kar) {
         NXLOG_I("boot", "game: Kirby Air Riders - no Xenoblade main hooks or function replacements");
+        // The game's frame limiter reads its target rate at main+0xfb2350 (ldr d8, [x8]; x21 = the settings object, its upper clamp at
+        // +0x0). The game writes the 60 back every frame, so the F1 target goes in right before the read ([kar] fps > 60 only).
+        nxrt::hook_add_inline(0x7100fb2350ull, [](Ctx* c, uint64_t, void*) {
+            const int t = g_kar_fps_target.load(std::memory_order_relaxed);
+            if (t <= 60 || !c->x[8] || !c->x[21]) return;
+            const double td = static_cast<double>(t);
+            double* rate = reinterpret_cast<double*>(static_cast<uintptr_t>(c->x[8]));
+            double* obj = reinterpret_cast<double*>(static_cast<uintptr_t>(c->x[21]));
+            if (*rate > 0.0 && *rate < td) *rate = td;
+            if (obj[0] < td) obj[0] = td;
+        });
         // The docked output size as code constants (kar/sites: the final picture's target and the DLSS layer's .bss preset
         // tables): x8 takes the rodata preset table's first entry, so a size written there (KAR_POKE today) reaches them too.
         for (uint64_t site : {0x7105b62858ull, 0x7105b64758ull, 0x7105b647e8ull}) {
