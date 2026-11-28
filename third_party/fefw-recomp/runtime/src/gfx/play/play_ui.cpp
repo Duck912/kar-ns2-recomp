@@ -1144,8 +1144,10 @@ void tab_graphics_nvnhle() {
     // logic by real time, so only the pacing changes).
     if (const char* fc = std::getenv("NXRT_FPS_CARD"); fc != nullptr && fc[0] == '1') {
         static const char* const kFpsKeys[] = {"60", "120", "144", "165", "240", "display"};
-        static const char* const kFpsZh[] = {"60 (主机原版)", "120", "144", "165", "240", "显示器刷新率"};
-        static const char* const kFpsEn[] = {"60 (console)", "120", "144", "165", "240", "Display refresh rate"};
+        // Above 60 is experimental: the frame of CPU/GPU overlap it enables can make the graphics driver reset (picture frozen).
+        static const char* const kFpsZh[] = {"60 (主机原版)", "120 (实验性)", "144 (实验性)", "165 (实验性)", "240 (实验性)", "显示器刷新率 (实验性)"};
+        static const char* const kFpsEn[] = {"60 (console)", "120 (experimental)", "144 (experimental)", "165 (experimental)",
+                                             "240 (experimental)", "Display refresh rate (experimental)"};
         static int fps = [] {
             const std::string v = config_get_str("kar", "fps", "60");
             for (int i = 0; i < 6; ++i)
@@ -1153,10 +1155,11 @@ void tab_graphics_nvnhle() {
             return 0;
         }();
         if (card_choice("nh_fps", "帧率", "Frame rate",
-                        "游戏的目标帧率。游戏按真实时间推进，提高帧率不会加快游戏速度。高于显示器刷新率时请配合 VRR/G-SYNC。目标帧率立即生效；实际帧率可能低于目标。",
+                        "游戏的目标帧率。游戏按真实时间推进，提高帧率不会加快游戏速度。高于 60 为实验性功能：可能导致显卡驱动重置（画面卡住），出现时请改回 60。高于显示器刷新率时请配合 VRR/G-SYNC。目标帧率立即生效；实际帧率可能低于目标。",
                         "The game's target frame rate. The game advances by real time, so a higher frame rate does not speed it "
-                        "up. Pair rates above your display's refresh with VRR / G-SYNC. The target applies at once; the actual "
-                        "frame rate may be lower.",
+                        "up. Above 60 is experimental: the graphics driver can reset and the picture freezes; if that happens, "
+                        "set 60 again. Pair rates above your display's refresh with VRR / G-SYNC. The target applies at once; the "
+                        "actual frame rate may be lower.",
                         &fps, kFpsZh, kFpsEn, 6, false, true)) {
             std::string err;
             if (!config_write("kar", "fps", kFpsKeys[fps], &err)) NXLOG_W("play", "cannot save [kar] fps to nxrt.ini: %s", err.c_str());

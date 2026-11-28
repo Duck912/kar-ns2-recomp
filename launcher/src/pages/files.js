@@ -10,11 +10,10 @@ const fmtBytes = (n) =>
   n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${n ? Math.max(1, Math.round(n / 1024)) : 0} KB`;
 const fmtTime = (secs) => (secs ? new Date(secs * 1000).toLocaleString() : '');
 
-/** The game's own file names, said in words; anything else shows its name. */
+/** The game's own file names, said in words; anything else shows its name (Kirby: savedata.bin is the main save). */
 function saveLabel(name) {
   const n = name.toLowerCase();
-  if (n.startsWith('bfsgame')) return t(n.replace('.sav', '').endsWith('a') ? 'files.save.auto' : 'files.save.main', { name });
-  if (n.startsWith('bfssystem')) return t('files.save.options', { name });
+  if (n === 'savedata.bin') return t('files.save.main', { name });
   return name;
 }
 

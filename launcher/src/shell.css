@@ -169,6 +169,7 @@ html, body { background: transparent; }
 .checks .bad { color: var(--color-danger); }
 
 /* build progress */
+.build-meta { display: flex; justify-content: space-between; margin-top: 6px; font-variant-numeric: tabular-nums; color: var(--color-text-dim, inherit); font-size: 0.9em; }
 .bar { flex: 0 0 6px; height: 6px; border-radius: var(--radius-pill); background: var(--color-surface-sunken); overflow: hidden; }
 .bar > span {
   display: block;

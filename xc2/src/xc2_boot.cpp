@@ -762,7 +762,9 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
     // Mouse camera: capture the pointer (relative mode, raw and unaccelerated counts) while the game has the focus and no
     // page is open, and turn the counts into right-stick deflection for this frame. The game's own camera curve runs on top,
     // which is why this drives the stick instead of a yaw angle. [xc2] mouse_capture = 0 leaves the pointer to the game.
-    static const bool mouse_cam = nxrt::config_get_bool("xc2", "mouse_capture", true);
+    // Kirby has no mouse controls: off by default there, and [play] capture_mouse = false turns it off for every game.
+    static const bool mouse_cam = nxrt::config_get_bool("xc2", "mouse_capture", !g_game_kar) &&
+                                  nxrt::config_get_bool("play", "capture_mouse", true);
     // The gain is the F1 page's [mouse] stick_scale (controls.ini), read live so its slider needs no restart.
     static const bool mouse_invert_y = nxrt::config_get_bool("xc2", "mouse_invert_y", false);
     static bool mouse_held = false;

@@ -340,7 +340,7 @@ fn update_file(path: &Path, exe: &Path, start_dir: &Path, launcher_dir: Option<&
 /// `reads`: the folders the game reads (the run folder, the dump, the package), named for Flatpak Steam's sandbox.
 pub fn add(exe: &Path, start_dir: &Path, launcher_dir: Option<&str>, reads: &[PathBuf], close_steam: bool) -> Result<String, String> {
     if !cfg!(target_os = "linux") {
-        return Err("Add to Steam is for Linux, where Steam runs fefw.exe with Proton.".into());
+        return Err("Add to Steam is for Linux, where Steam runs kar.exe with Proton.".into());
     }
     // Steam keeps these quoted ("...") in the file and in the launch options, with no escaping
     if [exe.to_string_lossy(), start_dir.to_string_lossy()].iter().chain(launcher_dir.map(Into::into).iter()).any(|p| p.contains('"')) {
@@ -403,7 +403,7 @@ pub fn add(exe: &Path, start_dir: &Path, launcher_dir: Option<&str>, reads: &[Pa
         return Err(format!("{head}: {}", failed.join(" ")));
     }
     let mut msg = if added == 0 {
-        "fefw.exe was already in Steam; its shortcut now starts in the run folder.".to_string()
+        "kar.exe was already in Steam; its shortcut now starts in the run folder.".to_string()
     } else {
         format!("Added to Steam as \"{APP_NAME}\". Steam runs it with Proton.")
     };

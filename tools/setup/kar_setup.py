@@ -7,7 +7,7 @@
 Steps, each skipped when its result is already there (docs/KAR-BOOT.md):
     doctor      tools/setup/doctor.ps1 -Json          what the machine is missing
     sources     nxrecomp tarball + third-party sources
-    nvnhle      the NVN-HLE library (KAR_NVNHLE_DIST, else work/nvnhle-dist; no pinned download yet)
+    nvnhle      the NVN-HLE library (KAR_NVNHLE_DIST, else work/nvnhle-dist, else the release download)
     runtime     the two CMake builds, configured with NXRT_N2DEN_DIST
     ingest      the update 1.3.3 ExeFS (main, sdk, subsdk0, subsdk1, rtld) into kar/game/kar133
     profile     the lifter's karns2 profile copied into third_party/nxrecomp/recomp/games/karns2
@@ -16,9 +16,19 @@ Steps, each skipped when its result is already there (docs/KAR-BOOT.md):
     streamline  NVIDIA Streamline into the boot folder's user/streamline (DLSS; FSR 1 without it)
     done        launch.env (the start-up switches)
 
---nup: the update package alone holds the whole 1.3.3 data set (ExeFS + RomFS into --install). Not yet:
-and the release-package mode. Reuses xcde_setup.py / xc2_setup.py for the runner, the status file
-(<install>/setup/status.json, read by the launcher) and the shared steps. Nothing is written into the dump.
+--nup: the update package alone holds the whole 1.3.3 data set (ExeFS + RomFS into --install).
+
+Release package (tools/build/make-package-kar.ps1): when --repo holds tools/python/python.exe and runtime/xc2_rt.lib, the
+runtime (with NVN-HLE inside) and Python travel with it, and the steps are
+    tools       Zig, downloaded once into tools/build/zig (SHA-256 checked)
+    doctor      the bundled Python can import the lifter and its karns2 profile
+    ingest      the ExeFS (and EffectScript.nro as an NSO) into <install>/exefs, the RomFS linked as <install>/romfs
+    lift        the six modules into <install>/build/lift (bundled Python)
+    link        Zig compiles the lift and links <install>/kar.exe against runtime/xc2_rt.lib
+    streamline  NVIDIA Streamline into <install>/user/streamline
+    done        launch.env
+Reuses xcde_setup.py / xc2_setup.py for the runner, the status file (<install>/setup/status.json, read by the launcher)
+and the shared steps. Nothing is written into the dump.
 """
 import argparse
 import os
@@ -59,7 +69,49 @@ GAME_ENV = {
     # precompile every stored compute program before the first frame (driver cache warm, pipelines discarded)
     "EDEN_NX2_NVN_PRECOMPILE": "1",
     "NXRT_MEMORY_LIMIT_GB": "24",   # ~9 GB guest + renderer + DLSS: the Switch 2 default of 16 stopped it in play
+    # Movies on the CPU (libvpx): NVIDIA's hardware VP9 path gives no picture for the opening film's repeat frames (6 pictures
+    # from ~740 packets), so a first start (no save yet) sat on a black screen. Kirby's films are 1080p VP9, which libvpx plays at
+    # 60 fps (measured 2026-11-28).
+    "NXRT_MEDIA_HWDEC": "0",
 }
+
+
+# The lift bases: XC2's layout plus the EffectScript NRO at the base kar/recomp/karns2/config.py gives it.
+LIFT_BASES = {"main": "0x7100000000", "sdk": "0x7500000000", "subsdk0": "0x7600000000", "subsdk1": "0x7640000000",
+              "rtld": "0x7700000000", "effectscript": "0x7680000000"}
+# nxrecomp's default bucket (one file per 0xC000 bytes of guest code), as the checkout build uses: main alone is about 1,850
+# files of 2-3 MB. XC2's package bucket (0x40000) would make files four times larger and each compile take that much
+# more memory, which on Kirby's main is the limit (one oversized file once took a compiler past 16 GB).
+PACKAGE_BUCKET = 0xC000
+# Memory per Zig compile job, plus what Windows and the launcher keep: the default job count is what fits in this PC's RAM,
+# at most one per logical processor less one. Measured 2026-11-28 (package setup, 15 jobs, largest files first): all Zig
+# processes together peaked at 12.1 GB, the largest single compile at 3.4 GB.
+GB_PER_JOB = 1.5
+GB_RESERVED = 6
+
+
+def total_ram_gb():
+    try:
+        import ctypes
+
+        class MemStatus(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        m = MemStatus()
+        m.dwLength = ctypes.sizeof(MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return m.ullTotalPhys / (1 << 30)
+    except (AttributeError, OSError):
+        pass
+    return 16.0
+
+
+def default_jobs():
+    by_cpu = max(1, (os.cpu_count() or 4) - 1)
+    by_ram = max(1, int((total_ram_gb() - GB_RESERVED) / GB_PER_JOB))
+    return min(by_cpu, by_ram)
 
 
 def nvnhle_dist(repo):
@@ -71,14 +123,18 @@ def nvnhle_dist(repo):
 xcde.nvnhle_dist = nvnhle_dist
 
 
+# The prebuilt NVN-HLE library a checkout links against: the zip attached to this repository's v0.1.0 release (its source,
+# n2den-nvnhle-src-0.2.0.zip, beside it). KAR_NVNHLE_DIST (a folder with lib/n2den_nvnhle_bundle.lib and
+# include/nvnhle/embed.h) wins over the download, for a library built locally.
+NVNHLE_VERSION = "0.2.0"
+NVNHLE_URL = "https://github.com/Duck912/kar-ns2-recomp/releases/download/v0.1.0/n2den-nvnhle-0.2.0-windows-x64.zip"
+NVNHLE_SHA256 = "dd7dd17a4c0ab70455df65d547788c1bba4a4d5bd758f1187296a1b40c769bc3"
+
+
 def step_nvnhle(r, repo):
-    started = r.step("nvnhle")
-    dist = nvnhle_dist(repo)
-    if xcde.nvnhle_ok(dist):
-        return r.end_step("nvnhle", started, True, "NVN-HLE library in %s" % dist)
-    return r.end_step("nvnhle", started, False,
-                      "no NVN-HLE library: build it from the fork (target nvnhle_embed_smoke, then src/nvnhle/make_dist.sh) "
-                      "and copy the dist to %s or set KAR_NVNHLE_DIST" % dist)
+    # xcde_setup's step does the download and the check; it reads its module's pins, so they are pointed at Kirby's.
+    xcde.NVNHLE_VERSION, xcde.NVNHLE_URL, xcde.NVNHLE_SHA256 = NVNHLE_VERSION, NVNHLE_URL, NVNHLE_SHA256
+    return xcde.step_nvnhle(r, repo)
 
 
 def main_build_id(path):
@@ -170,6 +226,106 @@ def step_link(r, repo):
     return r.end_step("link", started, rc == 0 and ok, "" if rc == 0 and ok else "build-boot.ps1 failed")
 
 
+def step_doctor_package(r, repo, tools):
+    """The shared check, plus the lifter's Kirby profile and its unsized-entry cut in the bundled Python."""
+    started = r.step("doctor")
+    py, zig, lib = tools
+    if r.run([str(py), "-c", "import capstone, lz4.block, zstandard, nxrecomp"]) != 0:
+        return r.end_step("doctor", started, False, "the bundled Python cannot import the lifter (capstone/lz4/zstandard/nxrecomp)")
+    rc = r.run([str(py), "-c", "from nxrecomp.config import load_game; "
+                "c = load_game('karns2'); assert getattr(c, 'cut_unsized_at_entries', False)"])
+    if rc != 0:
+        return r.end_step("doctor", started, False, "the bundled lifter has no karns2 profile (or lacks the unsized-entry cut)")
+    r.log("  python  %s" % py)
+    r.log("  zig     %s (%s)" % (zig, base.cpu_variant(zig)))
+    r.log("  runtime %s" % lib)
+    return r.end_step("doctor", started, True, "the package carries everything")
+
+
+def step_ingest_package(r, repo, install, exefs_in, romfs_in, py):
+    """The ExeFS into <install>/exefs (what the lift reads and what kar.exe is started with), EffectScript.nro from the RomFS
+    beside it as an NSO, and the RomFS at <install>/romfs (a folder link; on a drive without links the RomFS is used where
+    it is and launch.env says so)."""
+    started = r.step("ingest")
+    exefs = install / "exefs"
+    if not base.have_modules(exefs):
+        if not exefs_in or not base.have_modules(exefs_in):
+            return r.end_step("ingest", started, False,
+                              "the game files need the update 1.3.3 ExeFS (main, sdk, subsdk0, subsdk1, rtld)")
+        r.log("  copying the ExeFS from %s" % exefs_in)
+        if not r.dry:
+            exefs.mkdir(parents=True, exist_ok=True)
+            for m in MODULES + ["main.npdm"]:
+                if (exefs_in / m).is_file():
+                    shutil.copy2(exefs_in / m, exefs / m)
+    if not r.dry:
+        bid = main_build_id(exefs / "main")
+        if bid != MAIN_BUILD_ID:
+            return r.end_step("ingest", started, False,
+                              "main is build %s, not update 1.3.3 (%s): only update 1.3.3 is supported" % (bid, MAIN_BUILD_ID))
+    if not romfs_in or not (romfs_in / "startup.dat").is_file():
+        return r.end_step("ingest", started, False,
+                          "the game data (the update's RomFS, with startup.dat) was not found at %s" % romfs_in)
+    if not r.dry:
+        for name, rel in NROS.items():
+            src = romfs_in / rel
+            if not src.is_file():
+                return r.end_step("ingest", started, False, "the game data has no %s" % rel)
+            if not (exefs / name).is_file() and r.run([str(py), repo / "tools" / "analysis" / "nro2nso.py", src, exefs / name]) != 0:
+                return r.end_step("ingest", started, False, "%s could not be converted" % rel)
+    romfs = install / "romfs"
+    if romfs.resolve() != romfs_in.resolve() and not xcde.link_or_use(r, romfs, romfs_in, "the game data"):
+        xcde.DATA_PATHS["romfs"] = romfs_in
+    return r.end_step("ingest", started, True)
+
+
+def step_fonts(r, repo, install):
+    """The shared-font fallback (pl:u): Kirby waits for nn::pl's fonts and never starts with empty slots."""
+    fonts = repo / "runtime" / "fonts"
+    if (fonts / "DejaVuSans.ttf").is_file() and not r.dry:
+        shutil.copytree(fonts, install / "fonts", dirs_exist_ok=True)
+        return True
+    r.log("  the package has no runtime/fonts/DejaVuSans.ttf: the game will wait for its fonts at boot")
+    return False
+
+
+def run_package(r, repo, install, a, tools):
+    py, zig, rtlib = tools
+    jobs = a.jobs if a.jobs > 0 else default_jobs()
+    r.log("mode    package: the runtime, Python and the compiler travel with it")
+    r.log("jobs    %d at a time (%.0f GB RAM; --jobs overrides)" % (jobs, total_ram_gb()))
+    exefs_in = Path(a.exefs).resolve() if a.exefs else None
+    romfs_in = Path(a.romfs).resolve() if a.romfs else None
+    skip = {s.strip() for s in a.skip.split(",") if s.strip()}
+    # The launcher's bar and time-left estimate follow these (seconds measured on a 16-thread PC, 2026-11-28): the lift and
+    # the compile are nearly all of it, so their shares matter and the small steps only need to be there.
+    r.weights = {"tools": 10, "doctor": 1, "ingest": 1, "lift": 300, "link": 570, "streamline": 10, "done": 1}
+
+    def link():
+        ok = base.step_link_package(r, repo, install, zig, rtlib, jobs, exe_name=EXE, icon=repo / "kar" / "kar.ico",
+                                    module_define="KAR_MODULES")
+        if ok:
+            step_fonts(r, repo, install)
+            for pdb in install.glob("*.pdb"):      # a link leftover, never needed by a player
+                try:
+                    pdb.unlink()
+                except OSError:
+                    pass
+        return ok
+
+    steps = [
+        ("tools", lambda: xcde.step_tools(r, repo)),
+        ("doctor", lambda: step_doctor_package(r, repo, (py, xcde.package_zig(repo), rtlib))),
+        ("ingest", lambda: step_ingest_package(r, repo, install, exefs_in, romfs_in, py)),
+        ("lift", lambda: base.step_lift_package(r, repo, install, py, jobs, sites=repo / "kar" / "sites", game="karns2",
+                                                modules=LIFT_MODULES, bases=LIFT_BASES, bucket=PACKAGE_BUCKET)),
+        ("link", link),
+        ("streamline", lambda: xcde.step_streamline(r, repo, install, package=True, fetch=not a.no_streamline)),
+        ("done", lambda: xcde.step_done(r, repo, install, env=GAME_ENV, game="Kirby Air Riders", engine="kar_setup.py")),
+    ]
+    return xcde.run_steps(r, steps, skip)
+
+
 def main():
     if "--emit-env" in sys.argv[1:]:
         for key in sorted(GAME_ENV):
@@ -212,10 +368,14 @@ def main():
             r.log("the RomFS could not be unpacked from %s" % nup)
             r.write_status(state="error")
             return 1
-    if (repo / "tools" / "python" / "python.exe").is_file() and (repo / "runtime" / "xc2_rt.lib").is_file():
-        r.log("the release-package mode is not written for Kirby yet")
-        r.write_status(state="error")
-        return 1
+    pkg_py = repo / "tools" / "python" / "python.exe"
+    pkg_lib = repo / "runtime" / "xc2_rt.lib"
+    if pkg_py.is_file() and pkg_lib.is_file():
+        r.log("game    %s" % TITLE)
+        r.log("package %s" % repo)
+        r.log("install %s" % install)
+        r.log("input   %s" % (a.nup or a.exefs))
+        return run_package(r, repo, install, a, (pkg_py, xcde.package_zig(repo), pkg_lib))
     exefs_in = Path(a.exefs).resolve()
     romfs_in = Path(a.romfs).resolve() if a.romfs else None
     skip = {s.strip() for s in a.skip.split(",") if s.strip()}

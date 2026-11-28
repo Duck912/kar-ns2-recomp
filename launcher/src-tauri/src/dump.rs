@@ -3,6 +3,8 @@
 //!
 //! Accepted layouts: a folder with `exefs/` and `romfs/` (one title version, e.g. the update), or a dump root with `base/` and
 //! `updates/<version>/`, each holding `exefs/` and `romfs/`. The newest complete candidate whose `main` is a supported build is used.
+//! For Kirby Air Riders that is the update (1.3.3), whose RomFS holds the whole data set: an unpacked .nup has no base RomFS
+//! (nup.rs leaves it out), so the base candidate fails its romfs/ check, which is fine while the update is chosen.
 //! Add-on content (DLC) the player dumped sits in `dlc/<16-hex-digit title id>/romfs` (or `dlc/<id>/<n>/romfs`) of that folder. The
 //! runtime is pointed at that `dlc/` folder ([aoc] dir) and serves only what is there.
 
@@ -11,7 +13,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub const EXEFS_FILES: [&str; 7] = ["main", "sdk", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "rtld"];
+/// Kirby Air Riders' ExeFS modules (main.npdm is not needed by the setup).
+pub const EXEFS_FILES: [&str; 5] = ["main", "sdk", "subsdk0", "subsdk1", "rtld"];
 
 #[derive(Serialize, Clone)]
 pub struct Check {
@@ -48,7 +51,7 @@ pub fn fwd(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// A path as fefw.exe sees it. On Windows that is the path itself. On Linux fefw.exe runs under Wine/Proton, where the host's `/`
+/// A path as kar.exe sees it. On Windows that is the path itself. On Linux kar.exe runs under Wine/Proton, where the host's `/`
 /// is drive Z: (every Wine and Proton prefix maps it), so an absolute path becomes `Z:/...`; a relative one stays as it is.
 pub fn game_path(p: &Path) -> String {
     let s = fwd(p);
@@ -190,7 +193,7 @@ pub fn scan(path: &str, builds: &[(String, String)]) -> DumpReport {
         report.errors.push(if wrong {
             "These game files are a different version from the one this recomp supports. Dump the supported update.".into()
         } else {
-            "No usable game files found. The folder needs exefs/ (main, sdk, subsdk0, subsdk1, subsdk2, rtld, decrypted) and romfs/.".into()
+            "No usable game files found. The folder needs exefs/ (main, sdk, subsdk0, subsdk1, rtld, decrypted) and romfs/.".into()
         });
     }
     report
@@ -224,6 +227,40 @@ mod tests {
         fs::write(dir.join("main"), &h).unwrap();
         assert_eq!(build_id(&dir.join("main")), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unpacked_nup_without_base_romfs_picks_the_update() {
+        let root = std::env::temp_dir().join(format!("kar_scan_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let id = "9EDE03836568BCD34434DFC29BC61E0451DBBE3E";
+        let nso = |hex: &str| {
+            let mut h = vec![0u8; 0x60];
+            h[..4].copy_from_slice(b"NSO0");
+            for i in 0..20 {
+                h[0x40 + i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+            }
+            h
+        };
+        // what nup.rs writes for Kirby: base/exefs only (1.0.0), updates/458752/{exefs,romfs}
+        let base = root.join("base").join("exefs");
+        let upd = root.join("updates").join("458752");
+        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(upd.join("exefs")).unwrap();
+        fs::create_dir_all(upd.join("romfs")).unwrap();
+        for f in EXEFS_FILES {
+            fs::write(base.join(f), b"x").unwrap();
+            fs::write(upd.join("exefs").join(f), b"x").unwrap();
+        }
+        fs::write(base.join("main"), nso(&"11".repeat(20))).unwrap();
+        fs::write(upd.join("exefs").join("main"), nso(id)).unwrap();
+        let builds = vec![(id.to_string(), "1.3.3".to_string())];
+        let r = scan(&root.to_string_lossy(), &builds);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let chosen = r.chosen.expect("the update is usable");
+        assert_eq!((chosen.kind.as_str(), chosen.version.as_str()), ("update", "458752"));
+        assert!(r.candidates.iter().any(|c| c.kind == "base" && !c.ok));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

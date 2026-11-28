@@ -59,6 +59,12 @@ class Runner:
         # them it had nothing to paint (an empty bar that never moved, measured 2026-11-18).
         self.done_steps = 0
         self.total_steps = 0
+        # Optional {step: seconds} (kar_setup.py's package mode): the bar then follows the measured time of each step and
+        # the step's own progress, and the line carries a time-left estimate. Without it the bar counts finished steps.
+        self.weights = None
+        self.done_weight = 0.0
+        self.cur_step = ""
+        self.t0 = time.time()
         if not dry:
             self.state_dir.mkdir(parents=True, exist_ok=True)
 
@@ -88,13 +94,28 @@ class Runner:
                         raise
                     time.sleep(0.05)
 
-    def announce(self):
-        """One "@progress setup <done> <total>" line: the launcher's bar, and nothing else reads it."""
-        print("@progress setup %d %d" % (self.done_steps, self.total_steps), flush=True)
+    def announce(self, frac=0.0, detail=""):
+        """One "@progress setup <done> <total> [text]" line: the launcher's bar, and nothing else reads it. With weights,
+        <done>/<total> is per mille of the whole setup's expected time and the text says what runs and about how long is
+        left (from the time so far and the share done)."""
+        if not self.weights:
+            print("@progress setup %d %d" % (self.done_steps, self.total_steps), flush=True)
+            return
+        total = float(sum(self.weights.values())) or 1.0
+        cur = self.weights.get(self.cur_step, 0.0) * max(0.0, min(1.0, frac))
+        share = max(0.0, min(1.0, (self.done_weight + cur) / total))
+        elapsed = time.time() - self.t0
+        text = detail or ""
+        if 0.03 <= share < 1.0 and elapsed >= 20:
+            left = elapsed * (1.0 - share) / share
+            text += (" - " if text else "") + ("about %d min left" % max(1, round(left / 60.0)) if left >= 90
+                                              else "less than 2 min left")
+        print(("@progress setup %d 1000 %s" % (round(1000 * share), text)).rstrip(), flush=True)
 
     def step(self, name):
         self.live = {"detail": "", "percent": None}
         self.last_write = 0.0
+        self.cur_step = name
         self.write_status(state="running", step=name, note="", progress=None)
         self.log("@step " + name)
         self.log("STEP: %s" % name)
@@ -111,6 +132,9 @@ class Runner:
         self.live = {"detail": "", "percent": None}
         if ok:
             self.done_steps += 1
+            if self.weights:
+                self.done_weight += self.weights.get(name, 0.0)
+                self.cur_step = ""
         self.write_status(note=note, progress=None)
         self.log("STEP: %s %s %ss %s" % (name, "done" if ok else "FAILED", seconds, note))
         self.announce()
@@ -136,6 +160,8 @@ class Runner:
             self.status["steps"].append(row)
         row["note"] = detail
         self.write_status(progress=dict(self.live))
+        if self.weights:
+            self.announce((percent or 0.0) / 100.0, detail)
 
     def run(self, argv, cwd=None, env=None, on_line=None):
         shown = " ".join(str(a) for a in argv)
@@ -567,7 +593,12 @@ def step_doctor_package(r, repo, tools):
     return r.end_step("doctor", started, True, "the package carries everything")
 
 
-def step_lift_package(r, repo, install, py, jobs, sites=None):
+def step_lift_package(r, repo, install, py, jobs, sites=None, game="xc2ns2", modules=None, bases=None,
+                      bucket=PACKAGE_BUCKET):
+    """Lift the player's ExeFS into <install>/build/lift. XC2 and XC:DE use the defaults; Kirby passes its own lifter
+    profile (karns2), module list (five modules plus the EffectScript NRO), bases and nxrecomp's default bucket."""
+    modules = list(modules) if modules else list(MODULES)
+    bases = bases or BASES
     started = r.step("lift")
     exefs_dir = prepare_patched_exefs(r, repo, install)
     # Build products live with the game, not in the package: a player's install folder is theirs to fill, and the
@@ -577,21 +608,26 @@ def step_lift_package(r, repo, install, py, jobs, sites=None):
     n = jobs if jobs > 0 else max(2, (os.cpu_count() or 4) - 1)
     done = 0
     tasks = []
-    for m in MODULES:
+    sizes = {m: max(1, (exefs_dir / m).stat().st_size) if (exefs_dir / m).is_file() else 1 for m in modules}
+    size_done = 0
+    finished = set()
+    for m in modules:
         out = lift / m
         if (out / ("module_%s.cpp" % m)).is_file():
             r.log("  %s: already lifted" % m)
             done += 1
+            size_done += sizes[m]
             continue
         s = sites / ("sites-%s.txt" % m)
         tasks.append({
             "name": m,
             "input": str(exefs_dir / m),
             "out": str(out),
-            "base": BASES[m],
+            "base": bases[m],
             "sites": str(s) if s.is_file() else None,
             "jobs": n,
-            "bucket": PACKAGE_BUCKET,
+            "bucket": bucket,
+            "game": game,
         })
     if tasks:
         for t in tasks:
@@ -605,19 +641,25 @@ def step_lift_package(r, repo, install, py, jobs, sites=None):
                 "import json,sys; from nxrecomp.program import lift_module\n"
                 "for j in json.load(open(sys.argv[1], encoding='utf-8')):\n"
                 "  k = 'nso' if open(j['input'],'rb').read(4)==b'NSO0' else 'static_elf'\n"
-                "  spec = {'kind':k,'path':j['input'],'base':int(j['base'],16),'name':j['name'],'game':'xc2ns2',"
+                "  spec = {'kind':k,'path':j['input'],'base':int(j['base'],16),'name':j['name'],'game':j['game'],"
                 "'patches':None,'sites':j['sites'],'census':None,'counters':None,'fps_sites':None,'index':None}\n"
                 "  lift_module(spec, j['out'], jobs=j['jobs'], bucket=j['bucket'])\n"
                 "  print('@lift_done ' + j['name'], flush=True)\n"
             )
 
             def on_lift_line(line):
-                nonlocal done
+                nonlocal done, size_done
                 if line.startswith("@lift_done "):
                     m = line.split(" ", 1)[1].strip()
                     done += 1
-                    r.note_progress("lift %s (%d/%d)" % (m, done, len(MODULES)), 100.0 * done / len(MODULES))
+                    size_done += sizes.get(m, 1)
+                    nxt = next((t["name"] for t in tasks if t["name"] not in finished and t["name"] != m), None)
+                    finished.add(m)
+                    r.note_progress(("Recompiling %s (%d of %d modules)" % (nxt, done + 1, len(modules))) if nxt
+                                    else "Recompiled all %d modules" % len(modules), 100.0 * size_done / sum(sizes.values()))
 
+            r.note_progress("Recompiling %s (%d of %d modules)" % (tasks[0]["name"], done + 1, len(modules)),
+                            100.0 * size_done / sum(sizes.values()))
             rc = r.run([str(py), "-u", "-c", script, str(jobs_file)], cwd=repo, on_line=on_lift_line)
             try:
                 jobs_file.unlink()
@@ -686,7 +728,7 @@ def install_runtime_signature(install):
     return None
 
 
-def step_link_package(r, repo, install, zig, rtlib, jobs, exe_name="xc2_boot.exe", icon=None):
+def step_link_package(r, repo, install, zig, rtlib, jobs, exe_name="xc2_boot.exe", icon=None, module_define="XC2_MODULES_7"):
     started = r.step("link")
     exe = install / exe_name   # XC:DE: xcde.exe
     stamp = install / "build" / "link-stamp.json"
@@ -778,7 +820,7 @@ def step_link_package(r, repo, install, zig, rtlib, jobs, exe_name="xc2_boot.exe
             for f in as_completed(futures):
                 s, rc, err = f.result()
                 done += 1
-                r.note_progress("compile %d/%d" % (done, len(todo)), 100.0 * done / len(todo))
+                r.note_progress("Compiling the game code: %d of %d files" % (done, len(todo)), 100.0 * done / len(todo))
                 if rc != 0:
                     r.log("  %s failed: %s" % (s.name, err.strip()[:300]))
                     return r.end_step("link", started, False, "compiling %s failed" % s.name)
@@ -789,7 +831,7 @@ def step_link_package(r, repo, install, zig, rtlib, jobs, exe_name="xc2_boot.exe
         rsp.write_text("".join('"%s"\n' % o for o in objs), encoding="ascii")
     # Skip generating xc2_boot.pdb (469 MB) since sweep_leftovers deletes it right after link.
     argv = ([str(zig), "c++", "-target", "x86_64-windows-gnu", "-O1", "-w", "-fno-exceptions", "-fno-rtti",
-             "-Wl,--strip-debug", "-DXC2_MODULES_7", "@" + str(rsp), str(stub),
+             "-Wl,--strip-debug", "-D" + module_define, "@" + str(rsp), str(stub),
              "-I" + str(inc), "-I" + str(stub.parent), str(rtlib), "-o", str(exe)])
     if icon and Path(icon).is_file() and not r.dry:
         # The exe's icon (XC:DE: xcde/xcde.ico), compiled by Zig's resource compiler; it resolves the .ico next to the .rc.

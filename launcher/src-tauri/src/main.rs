@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Launcher for the fefw recomp (fefw.exe). It works on a checkout of this repository: it reads the player's own dump, runs the
-//! repository's own lift and build scripts on this PC, writes fefw.ini in a run folder and starts the game. It ships no game files.
+//! Launcher for the Kirby Air Riders recomp (kar.exe). In the release package it reads the player's own dump (a .nup or a
+//! folder), runs the packaged setup engine on this PC, writes nxrt.ini in the install folder and starts the game; in a checkout
+//! it runs the repository's own scripts. It ships no game files.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cpu;
@@ -146,7 +147,7 @@ fn paths(cfg: &Config) -> Result<setup::Paths, String> {
     })
 }
 
-/// The supported build of main: the checkout's xc2/recomp/xc2ns2/config.py.
+/// The supported builds of main: kar/supported_builds.txt.
 fn builds_of(repo: &Path) -> Vec<(String, String)> {
     dump::supported_builds(repo)
 }
@@ -162,43 +163,71 @@ fn jobs_of(cfg: &Config) -> usize {
 /// title profile uses, so a save copied here is the save the game opens.
 const SAVE_ACCOUNT_UID: &str = "0100000000000000635232534e324358";
 
-/// The save-file copy behind `import_saves`: every .sav under `src` (four folders deep, which covers a port's save tree)
-/// into the account folder the game opens. Returns (copied, seen).
-fn copy_saves(account: &std::path::Path, src: &std::path::Path) -> Result<(usize, usize), String> {
-    let dest = fs::read_dir(account)
-        .ok()
-        .and_then(|rd| rd.flatten().map(|e| e.path()).find(|q| q.is_dir()))
-        .unwrap_or_else(|| account.join(SAVE_ACCOUNT_UID));
-    fs::create_dir_all(&dest).map_err(|e| format!("cannot create {}: {}", dest.display(), e))?;
-    let mut copied = 0usize;
-    let mut seen = 0usize;
-    let mut stack = vec![(src.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
+/// Kirby Air Riders' save is one account folder: savedata.bin plus BestTrack/, Delivery/, MyMachine/ and Reserved/.
+const SAVE_MARKER: &str = "savedata.bin";
+
+/// The folder under `src` (itself, or up to four folders down, nearest first) holding Kirby's savedata.bin. The runtime's
+/// half-written `.work.` copies are skipped.
+fn find_save_root(src: &Path) -> Option<PathBuf> {
+    let mut queue = std::collections::VecDeque::from([(src.to_path_buf(), 0usize)]);
+    while let Some((dir, depth)) = queue.pop_front() {
+        if dir.join(SAVE_MARKER).is_file() {
+            return Some(dir);
+        }
+        if depth >= 4 {
+            continue;
+        }
         let Ok(rd) = fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let path = e.path();
-            if path.is_dir() {
-                if depth < 4 {
-                    stack.push((path, depth + 1));
-                }
-                continue;
+        let mut subs: Vec<PathBuf> =
+            rd.flatten().map(|e| e.path()).filter(|q| q.is_dir() && !q.to_string_lossy().contains(".work.")).collect();
+        subs.sort();
+        queue.extend(subs.into_iter().map(|q| (q, depth + 1)));
+    }
+    None
+}
+
+fn copy_tree(from: &Path, to: &Path, copied: &mut usize, seen: &mut usize, depth: usize) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {}", to.display(), e))?;
+    let Ok(rd) = fs::read_dir(from) else { return Ok(()) };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.to_string_lossy().contains(".work.") {
+            continue;
+        }
+        if path.is_dir() {
+            if depth < 8 {
+                copy_tree(&path, &to.join(e.file_name()), copied, seen, depth + 1)?;
             }
-            let is_save = path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("sav"));
-            if !is_save {
-                continue;
-            }
-            seen += 1;
-            let Some(name) = path.file_name() else { continue };
-            if fs::copy(&path, dest.join(name)).is_ok() {
-                copied += 1;
+        } else {
+            *seen += 1;
+            if fs::copy(&path, to.join(e.file_name())).is_ok() {
+                *copied += 1;
             }
         }
     }
+    Ok(())
+}
+
+/// The save copy behind `import_saves`: the save folder found under `src` (find_save_root), with its sub-folders, into the
+/// account folder the game opens. Returns (copied, seen); seen is 0 when `src` holds no Kirby save.
+fn copy_saves(account: &Path, src: &Path) -> Result<(usize, usize), String> {
+    let Some(root) = find_save_root(src) else { return Ok((0, 0)) };
+    let dest = fs::read_dir(account)
+        .ok()
+        .and_then(|rd| rd.flatten().map(|e| e.path()).find(|q| q.is_dir() && !q.to_string_lossy().contains(".work.")))
+        .unwrap_or_else(|| account.join(SAVE_ACCOUNT_UID));
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(&root), fs::canonicalize(&dest)) {
+        if a == b {
+            return Err("That folder is this install's own save folder.".into());
+        }
+    }
+    let (mut copied, mut seen) = (0usize, 0usize);
+    copy_tree(&root, &dest, &mut copied, &mut seen, 0)?;
     Ok((copied, seen))
 }
 
-/// Copy the player's own save files from another install (or from the original XC2 Recomp) into this one. The files are
-/// the game's own (bf2savefile.sav, bf2option.sav, irasavefile.sav): nothing is converted and nothing else is read.
+/// Copy the player's own Kirby Air Riders save from another install (its save folder, or any folder holding savedata.bin)
+/// into this one. The files are the game's own: nothing is converted.
 #[tauri::command]
 fn import_saves(app: AppHandle, path: String) -> Result<String, String> {
     let cfg = load_config(&app);
@@ -210,7 +239,7 @@ fn import_saves(app: AppHandle, path: String) -> Result<String, String> {
     let account = p.game_dir.join("save").join("account");
     let (copied, seen) = copy_saves(&account, &src)?;
     if seen == 0 {
-        return Err(format!("no .sav files under {}", src.display()));
+        return Err(format!("No Kirby Air Riders save (savedata.bin) under {}", src.display()));
     }
     Ok(format!(
         "{} of {} save file(s) copied into {} (restart the game to see them)",
@@ -221,7 +250,7 @@ fn import_saves(app: AppHandle, path: String) -> Result<String, String> {
 }
 
 /// The folder the game reads its saves from: <run folder>\save in a package (play.rs: NXRT_FS_SAVE_DIR), the profile's
-/// work\save-kar in a checkout (config/profiles/xcde.ini, run by tools/run/play-kar.cmd).
+/// work\save-kar in a checkout (config/profiles/kar.ini, run by tools/run/play-kar.cmd).
 fn save_dir_of(cfg: &Config, repo: &Path) -> PathBuf {
     if package_tools().is_some() {
         game_dir_of(cfg, repo).join("save")
@@ -370,10 +399,13 @@ fn free_bytes(_: &Path) -> Option<u64> {
     None
 }
 
-/// What the build writes into the game folder: the lift alone is 4.4 GB for Kirby (main 4.2 GB), objects come on top. Estimate.
+/// What the build writes into the game folder: the lift alone is 4.4 GB for Kirby (main 4.2 GB), objects come on top
+/// (6-10 GB in all). Estimate, with room.
 const GAME_NEED: u64 = 16 << 30;
-/// An unpacked Kirby Air Riders .nup (base + update 1.3.3 measured 41.8 GB), with room.
-const UNPACK_NEED: u64 = 50 << 30;
+/// An unpacked Kirby Air Riders .nup: the update 1.3.3 package's RomFS holds the whole data set (21 GB, 621 files) and the
+/// base RomFS is not unpacked (nup.rs), plus the two small ExeFS folders. With room. import_nup checks the real figure read
+/// from the .nup; this is what the Game files page shows before one is unpacked.
+const UNPACK_NEED: u64 = 24 << 30;
 
 #[derive(Serialize)]
 struct FolderInfo {
@@ -520,8 +552,8 @@ struct NupProgress {
     file: String,
 }
 
-/// Unpacks a .nup (https://github.com/a55uka/nup) into `<repo>/game/nup_dump` (base/ and updates/<version>/, the layout of a dump
-/// folder) and returns that folder. Emits "nup-progress". A finished unpack of the same package is reused.
+/// Unpacks a .nup (https://github.com/a55uka/nup) into the unpack folder (unpack_dir_of: <install>/nup_dump in a package; base/
+/// and updates/<version>/, the layout of a dump folder) and returns that folder. Emits "nup-progress". A finished unpack of the same package is reused.
 #[tauri::command]
 async fn import_nup(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: String) -> Result<String, String> {
     if state.progress.lock().unwrap().state == "running" {
@@ -531,9 +563,9 @@ async fn import_nup(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: 
     let repo = need_repo(&cfg)?;
     let out = unpack_dir_of(&cfg, &repo);
     let src = PathBuf::from(path.trim());
-    // A first unpack needs about the .nup's own size again (and a bit more: some of it is compressed inside the .nup).
+    // A first unpack needs what it writes (the update's RomFS and the ExeFS folders, not the base RomFS), with 5% room.
     if !out.join(nup::MARKER).is_file() {
-        let need = fs::metadata(&src).map(|m| m.len() / 100 * 115).unwrap_or(UNPACK_NEED).max(1 << 30);
+        let need = nup::unpack_size(&src).map(|n| n / 100 * 105).unwrap_or(UNPACK_NEED).max(1 << 30);
         check_space(&out, need, "unpacking the .nup")?;
     }
     let emitter = app.clone();
@@ -585,7 +617,7 @@ fn write_settings(app: AppHandle, edits: Vec<settings::Edit>) -> Result<(), Stri
     settings::apply(&game_dir_of(&cfg, &need_repo(&cfg)?), &edits)
 }
 
-/// What one upscaler / frame generation feature finds (Settings): `found` only when every file it needs is in one folder.
+/// What one upscaler finds (Settings): `found` only when every file it needs is in one folder.
 #[derive(Serialize)]
 struct FeatureFiles {
     found: bool,
@@ -596,12 +628,10 @@ struct FeatureFiles {
 #[derive(Serialize)]
 struct UpscalerFiles {
     fsr_upscaling: FeatureFiles,
-    fsr_framegen: FeatureFiles,
     dlss: FeatureFiles,
-    dlss_framegen: FeatureFiles,
 }
 
-/// The folders the game searches (temporal_ffx.cpp, temporal_dlss.cpp, framegen_ffx.cpp): the setting's folder (a file in it counts), then
+/// The folders the game searches (temporal_ffx.cpp, temporal_dlss.cpp): the setting's folder (a file in it counts), then
 /// `upscalers/<sub>` next to the game, next to the launcher and in the run folder.
 fn upscaler_dirs(setting: &str, sub: &str, game: &Path, exe: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = Vec::new();
@@ -659,13 +689,9 @@ fn upscaler_files(app: AppHandle, fsr_dir: String, dlss_dir: String) -> Result<U
         sl.iter().find(|d| d.join("sl.interposer.dll").is_file()).cloned().map(|d| vec![d]).unwrap_or(sl.clone())
     };
     const DLSS: [&str; 4] = ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll"];
-    const DLSS_G: [&str; 9] =
-        ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlssg.dll", "NvLowLatencyVk.dll"];
     Ok(UpscalerFiles {
         fsr_upscaling: files_in(&fsr, &[&["amd_fidelityfx_upscaler_vk.dll"], &["amd_fidelityfx_vk.dll"]], "amd_fidelityfx_upscaler_vk.dll"),
-        fsr_framegen: files_in(&fsr, &[&["amd_fidelityfx_vk.dll"]], "amd_fidelityfx_vk.dll (FidelityFX SDK v1.1.4)"),
         dlss: files_in(&sl_pick, &[&DLSS], "the Streamline files"),
-        dlss_framegen: files_in(&sl_pick, &[&DLSS_G], "the Streamline frame generation files"),
     })
 }
 
@@ -683,6 +709,11 @@ struct SetupStatus {
     cpu_problem: Option<String>,
     /// set when this processor gets the compatible build of the game code (no FMA3: cpu.rs)
     cpu_note: Option<String>,
+    /// the setup run's start and end (seconds since 1970, 0 = none): the build page's clock
+    started_at: u64,
+    finished_at: u64,
+    /// seconds since 1970 by the launcher's clock, so the page measures with the same clock
+    now: u64,
 }
 
 #[tauri::command]
@@ -704,6 +735,9 @@ fn setup_status(app: AppHandle, state: State<Arc<setup::Shared>>) -> SetupStatus
         cpu_note: cpu::note(),
         log: state.log.lock().unwrap().iter().cloned().collect(),
         jobs: jobs_of(&cfg),
+        started_at: state.started_at.load(std::sync::atomic::Ordering::SeqCst),
+        finished_at: state.finished_at.load(std::sync::atomic::Ordering::SeqCst),
+        now: setup::unix_now(),
     }
 }
 
@@ -727,7 +761,8 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
     }
     let shared = state.inner().clone();
     shared.cancel.store(false, Ordering::SeqCst);
-    let jobs = jobs_of(&cfg);
+    // Only a count the player set goes to the engine (--jobs); 0 lets kar_setup.py pick one that fits this PC's memory.
+    let jobs = cfg.jobs as usize;
     std::thread::spawn(move || {
         let a1 = app.clone();
         let a2 = app.clone();
@@ -787,7 +822,7 @@ async fn add_to_steam(app: AppHandle) -> Result<String, String> {
     let p = paths(&cfg)?;
     let exe = p.exe();
     if !exe.is_file() {
-        return Err("fefw.exe is not built yet. Run Set up first.".into());
+        return Err("kar.exe is not built yet. Run Set up first.".into());
     }
     let close = if steam::state(&exe).running {
         app.dialog()
@@ -1221,26 +1256,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copy_saves_keeps_names_and_uses_the_runtime_account() {
-        let root = std::env::temp_dir().join(format!("xc2-saves-{}", std::process::id()));
+    fn copy_saves_copies_the_kirby_save_tree_into_the_runtime_account() {
+        let root = std::env::temp_dir().join(format!("kar-saves-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let src = root.join("ported");
-        fs::create_dir_all(src.join("slot1")).unwrap();
-        fs::write(src.join("bf2savefile.sav"), b"main").unwrap();
-        fs::write(src.join("slot1").join("irasavefile.sav"), b"torna").unwrap();
-        fs::write(src.join("notes.txt"), b"not a save").unwrap();
+        // another install's save folder: save/account/<uid>/savedata.bin and its sub-folders, plus a half-written copy
+        let other = root.join("other").join("save");
+        let acct = other.join("account").join(SAVE_ACCOUNT_UID);
+        fs::create_dir_all(acct.join("Delivery")).unwrap();
+        fs::create_dir_all(other.join("account").join(format!("{SAVE_ACCOUNT_UID}.work.1"))).unwrap();
+        fs::write(acct.join("savedata.bin"), b"main").unwrap();
+        fs::write(acct.join("Delivery").join("data.bin"), b"delivery").unwrap();
+        fs::write(other.join("account").join(format!("{SAVE_ACCOUNT_UID}.work.1")).join("savedata.bin"), b"partial").unwrap();
         let account = root.join("save").join("account");
 
-        let (copied, seen) = copy_saves(&account, &src).unwrap();
-        assert_eq!((copied, seen), (2, 2), "only .sav files, both depths");
+        let (copied, seen) = copy_saves(&account, &other).unwrap();
+        assert_eq!((copied, seen), (2, 2), "the save folder with its sub-folders, not the .work. copy");
         let dest = account.join(SAVE_ACCOUNT_UID);
-        assert_eq!(fs::read(dest.join("bf2savefile.sav")).unwrap(), b"main");
-        assert_eq!(fs::read(dest.join("irasavefile.sav")).unwrap(), b"torna");
-        assert!(!dest.join("notes.txt").exists());
+        assert_eq!(fs::read(dest.join("savedata.bin")).unwrap(), b"main");
+        assert_eq!(fs::read(dest.join("Delivery").join("data.bin")).unwrap(), b"delivery");
 
         // a second import into the same install lands in the folder that is already there
-        let (again, _) = copy_saves(&account, &src).unwrap();
+        let (again, _) = copy_saves(&account, &other).unwrap();
         assert_eq!(again, 2);
+        // the install's own save folder is refused, and a folder without a save finds nothing
+        assert!(copy_saves(&account, &root.join("save")).is_err());
+        fs::create_dir_all(root.join("empty")).unwrap();
+        assert_eq!(copy_saves(&account, &root.join("empty")).unwrap(), (0, 0));
         let _ = fs::remove_dir_all(&root);
     }
 }

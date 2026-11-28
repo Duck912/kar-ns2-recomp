@@ -21,16 +21,21 @@ their path; components fetched at build time by CMake (`FetchContent`, see
 
 ## Shipped in the release package
 
+The player package (`tools/build/make-package-kar.ps1`) contains no game file. Besides this project's own code it carries:
+
 | component | where | licence |
 |---|---|---|
-| SPIRV-Tools `spirv-val.exe` (the harness validates every translated shader with it) | `tools\spirv-val\` | Apache-2.0 (see its `LICENSE.txt` there) |
-| FFmpeg, shared GPL build `avcodec-63 / avformat-63 / avutil-61 / swresample-7 / swscale-10` (the film's hardware decoders through libavcodec + D3D11VA) | `runtime\` next to `xc2_boot.exe` | GPL-3.0-or-later; full text in `licenses\FFMPEG-LICENSE.txt` |
+| **NVN-HLE**, the renderer: duck912 and the Eglantine Community, ported to n2den, and from there into this project | linked into `runtime\xc2_rt.dll` | **GPL-3.0-or-later**; the libraries it bundles keep their own licences (`licenses\nvnhle\LICENSES`); the source of the build is named in `licenses\nvnhle\SOURCE.txt` and attached to each release |
+| fefw-recomp runtime | linked into `runtime\xc2_rt.dll` | **GPL-3.0** |
+| Python 3.13 embeddable package | `tools\python` | PSF License |
+| capstone, lz4, zstandard (Python packages the lifter imports) | `tools\python\Lib\site-packages` | BSD-3-Clause |
+| nxrecomp (the lifter) with this project's patches and game profiles | `tools\python\Lib\site-packages\nxrecomp`, `games` | **GPL-3.0** |
+| DejaVu Sans (the shared-font fallback) | `runtime\fonts` | Bitstream Vera licence (`licenses\LICENSE-DejaVu.txt`) |
 
-FFmpeg is executed as a library, unmodified, from the shared build published at
-<https://github.com/BtbN/FFmpeg-Builds> (`ffmpeg-master-latest-win64-gpl-shared`). The runtime that loads it is
-GPL-3.0-or-later, so the combination stays under the same licence. Corresponding source for the FFmpeg libraries: the
-same release tree (`ffmpeg-master-latest-win64-gpl-shared` publishes the matching sources next to the binaries), or on
-request — written offers are honoured for three years from the release date.
+Downloaded by the first setup, not shipped: Zig 0.17.0 (MIT; its clang, lld and libc++ are Apache-2.0 WITH
+LLVM-exception), checked against the SHA-256 ziglang.org publishes; and, unless the player opts out, NVIDIA Streamline
+2.14.16 with DLSS from NVIDIA's own release (Streamline: MIT; `nvngx_dlss.dll`: NVIDIA RTX SDKs licence; the licence
+files are copied beside the DLLs).
 
 ## Tool sources
 

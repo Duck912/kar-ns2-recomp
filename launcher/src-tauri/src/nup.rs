@@ -2,6 +2,10 @@
 //! Reads a `.nup` package (https://github.com/a55uka/nup, format 1) and unpacks it into the folder layout the rest
 //! of the launcher expects: `<out>/base/{exefs,romfs}`, `<out>/updates/<version>/{exefs,romfs}` and, for the add-on content (DLC)
 //! in the package, `<out>/dlc/<title id>/romfs`. Only the exefs and romfs subtrees of each package are written.
+//!
+//! When the package holds an update with a RomFS, the base program's RomFS is left out: Kirby Air Riders' update package carries
+//! the whole data set as plain files (1.3.3: 621 files, 21 GB), so the base RomFS (another ~20 GB) would never be read. The
+//! base ExeFS is still written (it is small).
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -143,19 +147,22 @@ struct Extractor<'a> {
     cancel: &'a dyn Fn() -> bool,
 }
 
-impl Extractor<'_> {
+impl Nup {
+    /// Bytes under folder `d` once unpacked.
     fn dir_total(&self, d: u32, depth: u32) -> u64 {
         if depth > 64 {
             return 0;
         }
-        let dir = &self.nup.dirs[d as usize];
-        let dc = self.nup.dirs.len() as u32;
-        (dir.first_child..dir.first_child + dir.child_count)
-            .filter_map(|s| self.nup.children.get(s as usize).copied())
-            .map(|id| if id < dc { self.dir_total(id, depth + 1) } else { self.nup.files.get((id - dc) as usize).map_or(0, |f| f.size) })
+        let Some(dir) = self.dirs.get(d as usize) else { return 0 };
+        let dc = self.dirs.len() as u32;
+        (dir.first_child..dir.first_child.saturating_add(dir.child_count))
+            .filter_map(|s| self.children.get(s as usize).copied())
+            .map(|id| if id < dc { self.dir_total(id, depth + 1) } else { self.files.get((id - dc) as usize).map_or(0, |f| f.size) })
             .sum()
     }
+}
 
+impl Extractor<'_> {
     fn dir(&mut self, d: u32, out: &Path, depth: u32) -> Result<(), String> {
         if depth > 64 {
             return Err("The .nup folder tree is too deep.".into());
@@ -211,14 +218,69 @@ fn uuid_hex(u: &[u8; 16]) -> String {
     u.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+/// One subtree to write: a package's exefs or romfs folder and where it goes.
+struct Job {
+    dir: u32,
+    dest: PathBuf,
+}
+
+/// What an unpack of `nup` into `out` writes: the stamp of the finished unpack and the subtrees, in order.
+fn plan(nup: &Nup, out: &Path) -> Result<(String, Vec<Job>), String> {
+    // ":dlc" marks unpacks that include the add-ons: a package with add-ons unpacked before they were extracted is unpacked again.
+    // Leaving the base RomFS out (below) does not change the stamp: an unpack made before that holds the base RomFS as well, which
+    // is a superset of what is needed, so it is kept rather than unpacked again (Clean up removes the whole unpack when wanted).
+    let has_addons = nup.packages.iter().any(|p| p.kind == KIND_ADDON);
+    let stamp = format!("{}:{}{}", uuid_hex(&nup.uuid), nup.file_size, if has_addons { ":dlc" } else { "" });
+
+    // A Switch 2 Edition carries two base programs: the Switch 2 program (the highest program index, the low hex digit of
+    // the title id) whose ExeFS is the code, and program 0 whose RomFS is the game data (the Switch 2 program's RomFS is a
+    // dummy). base/ gets the one's exefs and the other's romfs; with a single base program it gets both. An update package
+    // with a RomFS of its own replaces the base RomFS entirely (it holds the whole data set), so then base/ gets no romfs.
+    let bases: Vec<&Package> = nup.packages.iter().filter(|p| p.kind == KIND_BASE).collect();
+    let code_base = bases.iter().max_by_key(|p| p.title_id & 0xF).map(|p| p.title_id);
+    let data_base = bases.iter().min_by_key(|p| p.title_id & 0xF).map(|p| p.title_id);
+    let update_has_romfs = nup.packages.iter().any(|p| p.kind == KIND_UPDATE && p.romfs_dir != NO_DIR);
+    if !nup.packages.iter().any(|p| p.kind == KIND_BASE || p.kind == KIND_UPDATE) {
+        return Err("This .nup has no base game or update in it.".into());
+    }
+    let mut jobs = Vec::new();
+    for p in &nup.packages {
+        let (dest, exefs, romfs) = match p.kind {
+            KIND_BASE => (out.join("base"), Some(p.title_id) == code_base, Some(p.title_id) == data_base && !update_has_romfs),
+            KIND_UPDATE => (out.join("updates").join(p.version.to_string()), true, true),
+            KIND_ADDON => (out.join("dlc").join(format!("{:016X}", p.title_id)), true, true),
+            _ => continue,
+        };
+        if p.root_dir as usize >= nup.dirs.len() {
+            return Err("The .nup package tree is invalid.".into());
+        }
+        for (d, name, take) in [(p.exefs_dir, "exefs", exefs), (p.romfs_dir, "romfs", romfs)] {
+            if d == NO_DIR || !take {
+                continue;
+            }
+            if d as usize >= nup.dirs.len() {
+                return Err("The .nup package tree is invalid.".into());
+            }
+            jobs.push(Job { dir: d, dest: dest.join(name) });
+        }
+    }
+    Ok((stamp, jobs))
+}
+
+/// The bytes an unpack of `nup_path` writes (for the free-space check before it starts).
+pub fn unpack_size(nup_path: &Path) -> Result<u64, String> {
+    let mut file = File::open(nup_path).map_err(|e| format!("cannot open {}: {}", nup_path.display(), e))?;
+    let nup = parse(&mut file)?;
+    let (_, jobs) = plan(&nup, Path::new(""))?;
+    Ok(jobs.iter().map(|j| nup.dir_total(j.dir, 0)).sum())
+}
+
 /// Unpacks `nup_path` into `out`. A finished unpack of the same package is reused. `progress(done, total, current file)`
 /// is called per file; `cancel` is polled between files. Returns `out`.
 pub fn extract(nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &str), cancel: &dyn Fn() -> bool) -> Result<PathBuf, String> {
     let mut file = File::open(nup_path).map_err(|e| format!("cannot open {}: {}", nup_path.display(), e))?;
     let nup = parse(&mut file)?;
-    // ":dlc" marks unpacks that include the add-ons: a package with add-ons unpacked before they were extracted is unpacked again.
-    let has_addons = nup.packages.iter().any(|p| p.kind == KIND_ADDON);
-    let stamp = format!("{}:{}{}", uuid_hex(&nup.uuid), nup.file_size, if has_addons { ":dlc" } else { "" });
+    let (stamp, jobs) = plan(&nup, out)?;
     if fs::read_to_string(out.join(MARKER)).map(|s| s.trim() == stamp).unwrap_or(false) {
         return Ok(out.to_path_buf());
     }
@@ -227,55 +289,10 @@ pub fn extract(nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &
     }
     fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {}", out.display(), e))?;
 
-    // (package, destination) pairs for the base, the updates and the add-ons (the runtime serves dlc/ as [aoc] dir).
-    let mut jobs: Vec<(&Package, PathBuf)> = Vec::new();
-    // A Switch 2 Edition carries two base programs: the Switch 2 program (the highest program index, the low hex digit of
-    // the title id) whose ExeFS is the code, and program 0 whose RomFS is the game data (the Switch 2 program's RomFS is a
-    // dummy). base/ gets the one's exefs and the other's romfs; with a single base program it gets both.
-    let bases: Vec<&Package> = nup.packages.iter().filter(|p| p.kind == KIND_BASE).collect();
-    let code_base = bases.iter().max_by_key(|p| p.title_id & 0xF).map(|p| p.title_id);
-    let data_base = bases.iter().min_by_key(|p| p.title_id & 0xF).map(|p| p.title_id);
-    let mut parts: Vec<(u64, bool, bool)> = Vec::new(); // (title id, take exefs, take romfs)
-    for p in &nup.packages {
-        match p.kind {
-            KIND_BASE => {
-                parts.push((p.title_id, Some(p.title_id) == code_base, Some(p.title_id) == data_base));
-                jobs.push((p, out.join("base")))
-            }
-            KIND_UPDATE => jobs.push((p, out.join("updates").join(p.version.to_string()))),
-            KIND_ADDON => jobs.push((p, out.join("dlc").join(format!("{:016X}", p.title_id)))),
-            _ => {}
-        }
-    }
-    if !jobs.iter().any(|(p, _)| p.kind != KIND_ADDON) {
-        return Err("This .nup has no base game or update in it.".into());
-    }
-    let mut ex = Extractor { nup: &nup, src: BufReader::with_capacity(1 << 20, file), done: 0, total: 0, progress, cancel };
-    let wanted = |p: &Package, exefs: bool| -> bool {
-        if p.kind != KIND_BASE {
-            return true;
-        }
-        parts.iter().find(|(id, _, _)| *id == p.title_id).map_or(true, |(_, e, r)| if exefs { *e } else { *r })
-    };
-    for (p, _) in &jobs {
-        for (d, exefs) in [(p.exefs_dir, true), (p.romfs_dir, false)] {
-            if d != NO_DIR && (d as usize) < nup.dirs.len() && wanted(p, exefs) {
-                ex.total += ex.dir_total(d, 0);
-            }
-        }
-    }
-    for (p, dest) in &jobs {
-        if p.root_dir as usize >= nup.dirs.len() {
-            return Err("The .nup package tree is invalid.".into());
-        }
-        for (d, name) in [(p.exefs_dir, "exefs"), (p.romfs_dir, "romfs")] {
-            if d != NO_DIR && wanted(p, name == "exefs") {
-                if d as usize >= nup.dirs.len() {
-                    return Err("The .nup package tree is invalid.".into());
-                }
-                ex.dir(d, &dest.join(name), 0)?;
-            }
-        }
+    let total = jobs.iter().map(|j| nup.dir_total(j.dir, 0)).sum();
+    let mut ex = Extractor { nup: &nup, src: BufReader::with_capacity(1 << 20, file), done: 0, total, progress, cancel };
+    for j in &jobs {
+        ex.dir(j.dir, &j.dest, 0)?;
     }
     (ex.progress)(ex.total, ex.total, "");
     fs::write(out.join(MARKER), stamp).map_err(|e| e.to_string())?;

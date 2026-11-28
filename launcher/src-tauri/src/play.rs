@@ -9,8 +9,9 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// Files the launcher may open for the player, by name, inside the run folder (the runtime writes the reports next to the log).
-pub const REPORT_FILES: [&str; 4] = ["fefw_crash.txt", "fefw_freeze.txt", "fefw_fatal.txt", "fefw.log"];
+/// Files the launcher may open for the player, by name, inside the run folder. The runtime names its reports after the exe
+/// (`<exe>_crash.txt` next to kar.exe: diag/crash.cpp, diag/watchdog.cpp, services/logfault.cpp); nxrt.log is [log] path.
+pub const REPORT_FILES: [&str; 4] = ["kar_crash.txt", "kar_freeze.txt", "kar_fatal.txt", "nxrt.log"];
 
 #[derive(Serialize, Clone, Default)]
 pub struct ReportFile {
@@ -272,12 +273,15 @@ fn package_command(dir: &Path, exe: &Path) -> Command {
     if let Some(lang) = ini_value(dir, "system", "language") {
         c.env("NXRT_SYSTEM_LANGUAGE", lang);
     }
-    // launch.env locks NXRT_XC2_FPS=60 and NXRT_NVN_PRESENT_INTERVAL_HZ=60 by default; let [xc2] fps = 0/30 win here.
-    let (xc2_fps, present_hz) = fps_env_for_dir(dir);
-    c.env("NXRT_XC2_FPS", xc2_fps)
-        .env("NXRT_NVN_PRESENT_INTERVAL_HZ", present_hz);
-    // XC:DE: the setup engine (tools/setup/kar_setup.py) puts program 0's RomFS at <run folder>/romfs and the add-on at
-    // <run folder>/dlc/<title id>/romfs.
+    // Kirby paces itself: [kar] fps in nxrt.ini (F1 changes it live, 60 by default) drives the game's frame limiter inside the
+    // runtime, and the console present interval stays 60 whatever it is (xc2_boot.cpp kar_apply_fps). launch.env sets
+    // NXRT_NVN_PRESENT_INTERVAL_HZ=60; it is only filled in here when an older launch.env lacks it, and never from the ini, so
+    // nothing in the launcher can raise it above 60. NXRT_XC2_FPS ([xc2] fps) is Xenoblade's limiter rewrite, which Kirby
+    // does not arm, so it is not set. NXRT_MEMORY_LIMIT_GB (24) comes from launch.env and is not touched here.
+    if !set_by_setup("NXRT_NVN_PRESENT_INTERVAL_HZ") {
+        c.env("NXRT_NVN_PRESENT_INTERVAL_HZ", KAR_PRESENT_HZ);
+    }
+    // The setup engine (kar_setup.py) links <run folder>/romfs to the update package's RomFS, which holds the whole data set.
     // ... unless setup wrote where the data really is (a game folder on a drive that cannot hold links, exFAT or FAT32, reads
     // the RomFS and add-ons straight from the unpack folder: launch.env names them).
     if !set_by_setup("NXRT_FS_ROMFS") {
@@ -343,11 +347,11 @@ pub fn start(app: &AppHandle, p: &crate::setup::Paths, launcher_dir: &Path, mini
         // leading NAME=value words are environment variables, as in a shell (there is none in between here)
         let n = runner.iter().take_while(|w| w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && !k.contains('/'))).count();
         let (assign, _words) = runner.split_at(n);
-            let fps_flag = if fps_env_for_dir(&dir).1 == "30" { "-30" } else { "-60" };
         let mut cmd = match &script {
             Some(script) => {
+                // the checkout's profile paces at 60 like the package ([kar] fps in nxrt.ini sets the game's own rate)
                 let mut c = Command::new("cmd.exe");
-                c.args(["/d", "/c"]).arg(script).arg(fps_flag);
+                c.args(["/d", "/c"]).arg(script).arg("-60");
                 c
             }
             None => package_command(&dir, &exe),
@@ -365,7 +369,7 @@ pub fn start(app: &AppHandle, p: &crate::setup::Paths, launcher_dir: &Path, mini
         if is_umu(&runner) && std::env::var_os("GAMEID").is_none() && !assign.iter().any(|w| w.starts_with("GAMEID=")) {
             cmd.env("GAMEID", "0");
         }
-        // kar.exe reads fefw.ini from its working directory: every path comes from there
+        // kar.exe reads nxrt.ini from its working directory (NXRT_INI in a package): every path comes from there
         cmd.current_dir(&dir);
         // the upscaler DLLs ship next to the launcher (upscalers/fsr, upscalers/streamline), which need not be the run folder
         // (on Linux as kar.exe sees it under Wine: Z:/...)
@@ -405,20 +409,20 @@ pub fn start(app: &AppHandle, p: &crate::setup::Paths, launcher_dir: &Path, mini
             fill_missing_shaders(&dir);
         }
         let files = report_files(&dir, started);
-        let crash_file = files.iter().any(|f| f.fresh && f.name != "fefw.log");
+        let crash_file = files.iter().any(|f| f.fresh && f.name != "nxrt.log");
         let crashed = crash_file || code.map_or(true, |c| c != 0);
-        // Code 4 is both the CPU check's exit and the crash handler's: only a fresh fefw_fatal.txt means the processor (#82).
-        // fefw_fatal.txt is also written for other problems found before the game starts (the game's files cannot be read, #142):
+        // Code 4 is both the CPU check's exit and the crash handler's: only a fresh kar_fatal.txt means the processor (#82).
+        // kar_fatal.txt is also written for other problems found before the game starts (the game's files cannot be read, #142):
         // those show its explanation, after its first line
         let fatal_text = files
             .iter()
-            .any(|f| f.fresh && f.name == "fefw_fatal.txt")
-            .then(|| std::fs::read_to_string(dir.join("fefw_fatal.txt")).unwrap_or_default());
+            .any(|f| f.fresh && f.name == "kar_fatal.txt")
+            .then(|| std::fs::read_to_string(dir.join("kar_fatal.txt")).unwrap_or_default());
         let cpu_fatal = fatal_text.as_deref().is_some_and(|t| t.is_empty() || t.starts_with("fefw cannot start on this processor"));
         let mut other_fatal = fatal_text.filter(|_| !cpu_fatal).map(|t| fatal_message(&t)).filter(|m| !m.is_empty());
         // a crash report that starts with the cause the game found beforehand (an incomplete dump, #64)
-        if other_fatal.is_none() && files.iter().any(|f| f.fresh && f.name == "fefw_crash.txt") {
-            other_fatal = likely_cause(&std::fs::read_to_string(dir.join("fefw_crash.txt")).unwrap_or_default());
+        if other_fatal.is_none() && files.iter().any(|f| f.fresh && f.name == "kar_crash.txt") {
+            other_fatal = likely_cause(&std::fs::read_to_string(dir.join("kar_crash.txt")).unwrap_or_default());
         }
         let message = match (&wait_err, code) {
             (Some(e), _) => format!("Lost track of kar.exe: {e}"),
@@ -426,8 +430,8 @@ pub fn start(app: &AppHandle, p: &crate::setup::Paths, launcher_dir: &Path, mini
             (None, Some(_)) if other_fatal.is_some() => other_fatal.unwrap_or_default(),
             (None, Some(4)) if cpu_fatal => match crate::cpu::build_variant() {
                 // kar.exe was built for another processor (the folder moved, the processor changed): Set up builds the one for this
-                Some(_) => "kar.exe stopped before the game started: it was built for a processor with features this one lacks (fefw_fatal.txt says which). Run Set up again: it builds the version of the game for this processor.".to_string(),
-                None => "kar.exe stopped before the game started: this processor lacks CMPXCHG16B, SSE4.2 or POPCNT, which the game needs (an Intel Core i3 / i5 / i7 of 2008 or an AMD FX of 2011, or newer). fefw_fatal.txt says which.".to_string(),
+                Some(_) => "kar.exe stopped before the game started: it was built for a processor with features this one lacks (kar_fatal.txt says which). Run Set up again: it builds the version of the game for this processor.".to_string(),
+                None => "kar.exe stopped before the game started: this processor lacks CMPXCHG16B, SSE4.2 or POPCNT, which the game needs (an Intel Core i3 / i5 / i7 of 2008 or an AMD FX of 2011, or newer). kar_fatal.txt says which.".to_string(),
             },
             (None, Some(c)) => format!("kar.exe exited with code {} (0x{:08X}).", c, c as u32),
             (None, None) => "kar.exe was ended by the system.".to_string(),
@@ -451,20 +455,8 @@ fn ini_value(dir: &Path, section: &str, key: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// Maps [xc2] fps in nxrt.ini to (NXRT_XC2_FPS, NXRT_NVN_PRESENT_INTERVAL_HZ).
-fn fps_env_for_dir(dir: &Path) -> (String, String) {
-    match ini_value(dir, "xc2", "fps").as_deref() {
-        Some("0") | Some("30") => ("0".into(), "30".into()),
-        Some(v) => match v.parse::<u32>() {
-            Ok(n) if (31..=240).contains(&n) => {
-                let s = n.to_string();
-                (s.clone(), s)
-            }
-            _ => ("60".into(), "60".into()),
-        },
-        None => ("60".into(), "60".into()),
-    }
-}
+/// The console present interval Kirby runs at (kar_setup.py writes the same into launch.env).
+const KAR_PRESENT_HZ: &str = "60";
 
 /// Translate the shader blocks the game dumped because the cache had none (`[nvn] dump_missing`). Idempotent: blocks
 /// already in the cache are skipped, so a second run costs a second. The output goes to `work\logs\fill-cache.log`.
@@ -569,7 +561,7 @@ fn likely_cause(report: &str) -> Option<String> {
     (!cause.is_empty()).then(|| format!("The game stopped: {cause}"))
 }
 
-/// The explanation in fefw_fatal.txt: the text after its first line (a heading), on one line.
+/// The explanation in kar_fatal.txt: the text after its first line (a heading), on one line.
 fn fatal_message(text: &str) -> String {
     let body = text.split_once('\n').map_or(text, |(_, rest)| rest);
     body.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -624,20 +616,21 @@ mod tests {
     }
 
     #[test]
-    fn ini_fps_maps_to_30_or_60_hz() {
-        let dir = std::env::temp_dir().join(format!("xc2-play-fps-{}", std::process::id()));
+    fn the_present_interval_stays_60_whatever_the_ini_says() {
+        let dir = std::env::temp_dir().join(format!("kar-play-fps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let ini = dir.join(crate::settings::GAME_INI);
-        assert_eq!(fps_env_for_dir(&dir), ("60".into(), "60".into()));
-        std::fs::write(&ini, "[xc2]\nfps = 0\n").unwrap();
-        assert_eq!(fps_env_for_dir(&dir), ("0".into(), "30".into()));
-        std::fs::write(&ini, "[xc2]\nfps = 30\n").unwrap();
-        assert_eq!(fps_env_for_dir(&dir), ("0".into(), "30".into()));
-        std::fs::write(&ini, "[xc2]\nfps = 90\n").unwrap();
-        assert_eq!(fps_env_for_dir(&dir), ("90".into(), "90".into()));
-        std::fs::write(&ini, "[xc2]\nfps = 120\n").unwrap();
-        assert_eq!(fps_env_for_dir(&dir), ("120".into(), "120".into()));
+        let env_of = |c: &Command, k: &str| c.get_envs().find(|(n, _)| **n == *k).and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
+        std::fs::write(dir.join(crate::settings::GAME_INI), "[kar]\nfps = 120\n\n[xc2]\nfps = 120\n").unwrap();
+        let c = package_command(&dir, &dir.join("kar.exe"));
+        assert_eq!(env_of(&c, "NXRT_NVN_PRESENT_INTERVAL_HZ").as_deref(), Some("60"));
+        assert_eq!(env_of(&c, "NXRT_XC2_FPS"), None);
+        assert_eq!(env_of(&c, "NXRT_MEMORY_LIMIT_GB"), None, "launch.env's value is the only one");
+        // launch.env wins over the fallback
+        std::fs::write(dir.join("launch.env"), "NXRT_NVN_PRESENT_INTERVAL_HZ=60\nNXRT_MEMORY_LIMIT_GB=24\n").unwrap();
+        let c = package_command(&dir, &dir.join("kar.exe"));
+        assert_eq!(env_of(&c, "NXRT_MEMORY_LIMIT_GB").as_deref(), Some("24"));
+        assert_eq!(env_of(&c, "NXRT_NVN_PRESENT_INTERVAL_HZ").as_deref(), Some("60"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

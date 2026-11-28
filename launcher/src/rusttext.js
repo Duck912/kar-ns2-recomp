@@ -32,7 +32,7 @@ const DUMP_ERRORS = {
   'That folder does not exist or cannot be read.': 'setup.err.unreadable',
   'This folder has no exefs/ folder, and no base/ or updates/ folder holding one. Pick the folder of your dump that contains exefs/ and romfs/.': 'setup.err.noExefs',
   'These game files are a different version from the one this recomp supports. Dump the supported update.': 'setup.err.differentVersion',
-  'No usable game files found. The folder needs exefs/ (main, sdk, subsdk0, subsdk1, subsdk2, rtld, decrypted) and romfs/.': 'setup.err.noUsableFiles',
+  'No usable game files found. The folder needs exefs/ (main, sdk, subsdk0, subsdk1, rtld, decrypted) and romfs/.': 'setup.err.noUsableFiles',
   'Setup finished. Press Play.': 'setup.doneMsg',
   'Paused. Set up continues where it stopped.': 'setup.pausedMsg',
   'Update cancelled.': 'about.cancelled',
@@ -53,16 +53,16 @@ export function dumpText(s) {
 /** The line a run of the game ends with (play.rs). */
 export function statusText(s) {
   const m = (s && s.message) || '';
-  if (m === 'Starting fefw.exe...') return t('play.starting');
-  if (m === 'fefw.exe exited normally.') return t('play.exitedOk');
-  if (m === 'fefw.exe was ended by the system.') return t('play.killedBySystem');
-  let x = /^fefw\.exe started \(process (\d+)\)$/.exec(m);
+  if (m === 'Starting kar.exe...') return t('play.starting');
+  if (m === 'kar.exe exited normally.') return t('play.exitedOk');
+  if (m === 'kar.exe was ended by the system.') return t('play.killedBySystem');
+  let x = /^kar\.exe started \(process (\d+)\)$/.exec(m);
   if (x) return t('play.started', { pid: x[1] });
-  x = /^Could not start fefw\.exe: (.+)$/.exec(m);
+  x = /^Could not start kar\.exe: (.+)$/.exec(m);
   if (x) return t('play.startFailed', { error: x[1] });
-  x = /^Lost track of fefw\.exe: (.+)$/.exec(m);
+  x = /^Lost track of kar\.exe: (.+)$/.exec(m);
   if (x) return t('play.lostTrack', { error: x[1] });
-  x = /^fefw\.exe exited with code (-?\d+) \(0x([0-9A-Fa-f]+)\)\.$/.exec(m);
+  x = /^kar\.exe exited with code (-?\d+) \(0x([0-9A-Fa-f]+)\)\.$/.exec(m);
   if (x) return t('play.exitedCode', { code: x[1], hex: x[2].toUpperCase() });
   return m;
 }
@@ -110,9 +110,7 @@ export function toolHint(hint) {
 /** The sentence `upscaler_files` (main.rs) builds around the folders it searched. */
 const WHAT = {
   'amd_fidelityfx_upscaler_vk.dll': 'settings.files.whatUpscaler',
-  'amd_fidelityfx_vk.dll (FidelityFX SDK v1.1.4)': 'settings.files.whatFfx',
   'the Streamline files': 'settings.files.whatStreamline',
-  'the Streamline frame generation files': 'settings.files.whatStreamlineFg',
 };
 export function fileDetail(d) {
   const s = String(d || '');

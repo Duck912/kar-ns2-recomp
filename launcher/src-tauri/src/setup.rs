@@ -208,7 +208,8 @@ pub fn exe_path(repo: &Path) -> PathBuf {
     repo.join("kar").join("build").join("133").join("boot-n2den").join("kar.exe")
 }
 
-pub const MODULES: [&str; 6] = ["main", "sdk", "subsdk0", "subsdk1", "subsdk2", "rtld"];
+/// Kirby Air Riders' five ExeFS modules (no subsdk2 / subsdk3).
+pub const MODULES: [&str; 5] = ["main", "sdk", "subsdk0", "subsdk1", "rtld"];
 
 #[derive(Serialize, Clone, Default)]
 pub struct StepState {
@@ -236,6 +237,13 @@ pub struct Shared {
     pub log: Mutex<VecDeque<String>>,
     pub cancel: AtomicBool,
     pub pid: AtomicU32,
+    /// when the current (or last) setup run started and finished, seconds since 1970 (0 = not yet): the page's clock
+    pub started_at: std::sync::atomic::AtomicU64,
+    pub finished_at: std::sync::atomic::AtomicU64,
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 const LOG_LINES: usize = 600;
@@ -882,8 +890,9 @@ fn engine_script(repo: &Path) -> PathBuf {
 }
 
 /// Runs the setup engine (engine/kar_setup.py). The launcher is only the view: the engine writes setup/status.json and the
-/// checklist above reads it back.
-fn run_steps(r: &Runner, p: &Paths, _jobs: usize) -> Result<bool, String> {
+/// checklist above reads it back. `jobs` is the player's own "Build processes" setting, 0 when they left it at automatic:
+/// then no --jobs goes to the engine, which picks a count that fits this PC's memory (Kirby's main is a heavy compile).
+fn run_steps(r: &Runner, p: &Paths, jobs: usize) -> Result<bool, String> {
     let engine = engine_script(&p.repo);
     if !engine.is_file() {
         return Err(format!("the setup engine was not found at {}", engine.display()));
@@ -911,6 +920,9 @@ fn run_steps(r: &Runner, p: &Paths, _jobs: usize) -> Result<bool, String> {
         .arg(if p.package.is_some() { "" } else { "doctor" });
     if p.no_streamline {
         c.arg("--no-streamline");
+    }
+    if jobs > 0 {
+        c.args(["--jobs", &jobs.to_string()]);
     }
     if let Some(dlc) = &p.dlc {
         c.env("XC2_AOC_DIR", dlc);
@@ -1009,10 +1021,13 @@ fn run_steps_legacy(r: &Runner, p: &Paths, jobs: usize) -> Result<bool, String> 
     Ok(true)
 }
 
-/// Runs the whole setup on this thread. Returns the final progress (done, cancelled or error).
+/// Runs the whole setup on this thread. Returns the final progress (done, cancelled or error). `jobs`: the player's explicit
+/// build process count, 0 for the engine's own choice.
 pub fn run(shared: &Arc<Shared>, p: &Paths, jobs: usize, emit: &(dyn Fn(Progress) + Sync), emit_log: &(dyn Fn(Vec<String>) + Sync)) -> Progress {
     let _ = fs::create_dir_all(p.repo.join("work"));
     let file = fs::OpenOptions::new().create(true).append(true).open(p.log()).ok();
+    shared.started_at.store(unix_now(), Ordering::SeqCst);
+    shared.finished_at.store(0, Ordering::SeqCst);
     let r = Runner { shared, emit, emit_log, log_file: Mutex::new(file), log_path: p.log() };
     r.log(vec![format!("--- setup: dump exefs {}, romfs {}", crate::dump::fwd(&p.exefs), crate::dump::fwd(&p.romfs))]);
     let end = match run_steps(&r, p, jobs) {
@@ -1023,6 +1038,7 @@ pub fn run(shared: &Arc<Shared>, p: &Paths, jobs: usize, emit: &(dyn Fn(Progress
             Progress { state: "error".into(), message: e, ..Default::default() }
         }
     };
+    shared.finished_at.store(unix_now(), Ordering::SeqCst);
     *shared.progress.lock().unwrap() = end.clone();
     end
 }

@@ -4,7 +4,7 @@ import { fileDetail } from '../rusttext.js';
 
 /*
  * Settings schema. Every key is described in runtime/docs/CONFIG.md.
- *   file: "game" (fefw.ini), "controls" (controls.ini, written by the game on its first start) or "config" (the launcher's own options)
+ *   file: "game" (nxrt.ini), "controls" (controls.ini, written by the game on its first start) or "config" (the launcher's own options)
  * Types: select, toggle, size, autonum, range, path, text, number, language. A toggle with `on` / `off` writes those words
  * instead of 1 / 0 (`off`, 0, false or no read as off, anything else as on).
  * Text is a key into src/locales: `label` and `hint` are always translated, and an option name that contains a dot is a key
@@ -17,9 +17,9 @@ const SECTIONS = [
   {
     title: 'settings.sec.picture', icon: 'monitor', file: 'game',
     fields: [
-      // [am] resolution is "WxH"; empty means the console's own default for the operation mode (1920x1080 docked,
-      // 1280x720 handheld). Baseline installs default to explicit 1920x1080 docked.
-      { id: 'resolution', type: 'select', label: 'settings.resolution.label', sec: 'am', key: 'resolution', def: '1920x1080',
+      // [am] resolution is "WxH"; empty means automatic (Kirby: the display's own size). A new install starts at 2560x1440
+      // (settings.rs DEFAULT_RESOLUTION), so that is what an absent key shows.
+      { id: 'resolution', type: 'select', label: 'settings.resolution.label', sec: 'am', key: 'resolution', def: '2560x1440',
         options: [['', 'settings.resolution.auto'], ['1280x720', '720p'], ['1920x1080', '1080p'],
           ['2560x1440', '1440p'], ['3840x2160', '2160p (4K)']],
         hint: 'settings.resolution.hint' },
@@ -27,8 +27,8 @@ const SECTIONS = [
         options: [['docked', 'settings.opMode.docked'], ['handheld', 'settings.opMode.handheld']],
         hint: 'settings.opMode.hint' },
       // NVN-HLE draws the game: its own upscaler, DLSS model, window scaler and VSync ([nvnhle] in nxrt.ini; the in-game F1
-      // Graphics page writes the same keys). The runtime renderer's options (TAAU, FSR 3, frame generation, HDR, present
-      // mode) do not reach NVN-HLE and are not offered.
+      // Graphics page writes the same keys). The runtime renderer's own options do not reach NVN-HLE and are not offered.
+      // Defaults match what settings.rs writes for a new install: console upscaler, FIFO VSync.
       { id: 'nh_upscaler', type: 'select', label: 'settings.nhUpscaler.label', sec: 'nvnhle', key: 'upscaler', def: 'console',
         options: [['console', 'settings.nhUpscaler.console'], ['dlss', 'settings.nhUpscaler.dlss'],
           ['fsr3', 'settings.nhUpscaler.fsr3'], ['fsr1', 'settings.nhUpscaler.fsr1'], ['off', 'settings.nhUpscaler.off']],
@@ -42,8 +42,8 @@ const SECTIONS = [
         options: [['bilinear', 'Bilinear'], ['bicubic', 'Bicubic'], ['lanczos', 'Lanczos'], ['fsr', 'AMD FSR 1'],
           ['sgsr', 'Snapdragon GSR'], ['area', 'Area']],
         hint: 'settings.nhFilter.hint' },
-      { id: 'nh_vsync', type: 'select', label: 'settings.nhVsync.label', sec: 'nvnhle', key: 'vsync', def: 'mailbox',
-        options: [['mailbox', 'settings.nhVsync.mailbox'], ['fifo', 'settings.nhVsync.fifo'], ['immediate', 'settings.nhVsync.immediate']],
+      { id: 'nh_vsync', type: 'select', label: 'settings.nhVsync.label', sec: 'nvnhle', key: 'vsync', def: 'fifo',
+        options: [['fifo', 'settings.nhVsync.fifo'], ['mailbox', 'settings.nhVsync.mailbox'], ['immediate', 'settings.nhVsync.immediate']],
         hint: 'settings.nhVsync.hint' },
     ],
   },
@@ -58,7 +58,7 @@ const SECTIONS = [
         hint: 'settings.audioChannels.hint' },
       { id: 'out_latency', type: 'number', label: 'settings.audioLatency.label', sec: 'audio', key: 'out_latency_ms', def: '30',
         min: 5, max: 200, hint: 'settings.audioLatency.hint' },
-      // Joy-Con 2 mouse (jc2_mouse / jc2_clicks) is an upstream Fortune's Weave feature; XC2 uses the real mouse.
+      // Kirby has no mouse controls: [play] capture_mouse = false is written by settings.rs and not offered here.
     ],
   },
   {
@@ -258,11 +258,11 @@ export async function render(el, ctx) {
       return;
     }
     cfg.lang = code;
-    // Keep the in-game F1 menu in step: it reads [gfx] ui_language from fefw.ini.
+    // Keep the in-game F1 menu in step: it reads [gfx] ui_language from nxrt.ini.
     // zh maps to the zh pack; any other launcher language falls back to English there.
     try {
       await api('write_settings', { edits: [{ file: 'game', section: 'gfx', key: 'ui_language', value: code === 'zh' ? 'zh' : 'auto' }] });
-    } catch (e) { /* fefw.ini may not exist yet; the menu keeps its current language */ }
+    } catch (e) { /* nxrt.ini may not exist yet; the menu keeps its current language */ }
     await setLang(code, () => {
       for (const id of Object.keys(keep)) model[id] = keep[id];
       // The switch was saved above, so it is not a pending edit: the picker shows the new language and the
@@ -284,16 +284,16 @@ export async function render(el, ctx) {
     if (seq !== checkSeq || !r) return;
     const line = (name, x) => `${t(name)}: ${x.found ? t('settings.files.found', { detail: x.detail }) : t('settings.files.notFound', { detail: fileDetail(x.detail) })}`;
     const put = (which, text) => el.querySelectorAll(`[data-status="${which}"]`).forEach((n) => { n.textContent = text; });
-    put('fsr', `${line('settings.files.upscaling', r.fsr_upscaling)}. ${line('settings.files.frameGen', r.fsr_framegen)}.`);
-    put('dlss', `${line('settings.files.dlss', r.dlss)}. ${line('settings.files.dlssFrameGen', r.dlss_framegen)}.`);
+    put('fsr', `${line('settings.files.upscaling', r.fsr_upscaling)}.`);
+    put('dlss', `${line('settings.files.dlss', r.dlss)}.`);
     // Optional official-source downloaders for DLSS (NVIDIA Streamline) and FSR (AMD GPUOpen), shown while the default folder lacks them.
     const syncDl = async (kind, need) => {
       const st = await api(`${kind}_download_status`).catch(() => null);
       if (st && st.state === 'running') pollDownloader(kind);
       else renderDownloader(kind, need, st && st.state === 'error' ? st : null);
     };
-    await syncDl('dlss', !r.dlss_framegen.found && !String(model.dlss_dll || '').trim());
-    await syncDl('fsr', (!r.fsr_upscaling.found || !r.fsr_framegen.found) && !String(model.fsr_dll || '').trim());
+    await syncDl('dlss', !r.dlss.found && !String(model.dlss_dll || '').trim());
+    await syncDl('fsr', !r.fsr_upscaling.found && !String(model.fsr_dll || '').trim());
   }
 
   const dlCfg = {

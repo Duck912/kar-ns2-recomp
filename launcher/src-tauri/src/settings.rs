@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reads and edits the runtime's ini files in the run folder: nxrt.ini (the settings of the XC2 NS2 recomp runtime) and
+//! Reads and edits the runtime's ini files in the run folder: nxrt.ini (the settings of the Kirby Air Riders recomp runtime) and
 //! controls.ini (the play-mode file the game writes on its first start). The key schema lives in the frontend; this side moves
 //! `section.key` values in and out with the careful line editor in ini.rs, so comments and unknown keys survive.
 
@@ -173,12 +173,25 @@ pub fn install_locales(dir: &Path, p: &Paths) {
     }
 }
 
+/// Kirby's own keys, written whenever one is missing or empty (a value the player or the F1 page set is never changed). They
+/// are not only for a new file: the launcher's Options step writes [nvnhle] keys before setup runs, so nxrt.ini already
+/// exists when setup gets here.
+///   [kar] fps = 60                 above 60 the CPU/GPU frame overlap causes GPU resets for now; the runtime's default is 60 too
+///   [nvnhle] upscaler = console    the game's own DLSS network on real DLSS (AMD FSR 3.1 stands in without the files)
+///   [nvnhle] vsync = fifo          NVN-HLE's own default would be mailbox
+///   [play] capture_mouse = false   Kirby has no mouse controls: the pointer is never locked to the window
+const KAR_DEFAULTS: [(&str, &str, &str); 4] =
+    [("kar", "fps", "60"), ("nvnhle", "upscaler", "console"), ("nvnhle", "vsync", "fifo"), ("play", "capture_mouse", "false")];
+
+/// The output a fresh install starts at: [am] resolution, and the window at the same size (apply() keeps the two together).
+pub const DEFAULT_RESOLUTION: (u32, u32) = (2560, 1440);
+
 /// Writes nxrt.ini's paths (kept: every other key, and a save folder the player chose). Used by setup and before every Play.
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
     let path = dir.join(GAME_INI);
     let new = !path.exists();
     let mut ini = load(&path).unwrap_or_else(|| {
-        Ini::parse("; nxrt.ini: settings of the XC2 NS2 recomp runtime. The launcher writes the [fs] and [aoc] paths and the keys the settings page owns; every other line is left as it is.s.\n")
+        Ini::parse("; nxrt.ini: settings of the Kirby Air Riders recomp runtime. The launcher writes the [fs] and [aoc] paths and the keys the settings page owns; every other line is left as it is.\n")
     });
     let mut changed = new;
     let _ = fs::create_dir_all(p.mods());
@@ -200,21 +213,29 @@ pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
         ini.set("system", "language", "auto");
         changed = true;
     }
+    for (s, k, v) in KAR_DEFAULTS {
+        if ini.get(s, k).unwrap_or_default().trim().is_empty() {
+            ini.set(s, k, v);
+            changed = true;
+        }
+    }
+    // 1440p output when no output was ever chosen. Only an absent key: an empty [am] resolution is the player's "Automatic"
+    // (the display's own size). The window gets the same size, as the resolution edit in apply() does, unless it has one.
+    if ini.get("am", "resolution").is_none() {
+        let (w, h) = DEFAULT_RESOLUTION;
+        ini.set("am", "resolution", &format!("{w}x{h}"));
+        if ini.get("gfx", "window_width").is_none() && ini.get("gfx", "window_height").is_none() {
+            ini.set("gfx", "window_width", &w.to_string());
+            ini.set("gfx", "window_height", &h.to_string());
+        }
+        changed = true;
+    }
     if new {
-        // Portable baseline: 1080p docked output, built-in TAAU at 100% native render quality with dynamic-res locked,
-        // VSync on, Frame Generation off, 60 fps native step, and logs next to the executable.
+        // A file nothing else created: docked, and logs next to the executable. The render scale is left to the game's own
+        // dynamic choice (F1: Render scale); the runtime renderer's own upscaler, frame pacing and present mode do not reach
+        // NVN-HLE and are not written.
         ini.set("log", "path", "nxrt.log");
         ini.set("am", "operation_mode", "docked");
-        ini.set("am", "resolution", "1920x1080");
-        ini.set("gfx", "window_width", "1920");
-        ini.set("gfx", "window_height", "1080");
-        ini.set("gfx", "present_mode", "fifo");
-        ini.set("dlss", "upscaler", "taau");
-        ini.set("dlss", "frame_gen", "0");
-        ini.set("upscale", "render_quality", "native");
-        ini.set("upscale", "lock_render_size", "1");
-        ini.set("hdr", "mode", "auto");
-        ini.set("xc2", "fps", "60");
     }
     if changed {
         write_atomic(&path, &ini.to_text())?;
@@ -289,21 +310,49 @@ mod tests {
     }
 
     #[test]
-    fn ensure_play_paths_writes_1080p_native_taau_baseline_on_new_ini() {
+    fn ensure_play_paths_writes_the_kirby_baseline_on_a_new_ini() {
         let repo = tmp("base-repo");
         let game = tmp("base-game");
         let p = paths_with(&repo, &game);
         ensure_play_paths(&game, &p).unwrap();
         let ini = load(&game.join(GAME_INI)).unwrap();
         assert_eq!(ini.get("am", "operation_mode").as_deref(), Some("docked"));
-        assert_eq!(ini.get("am", "resolution").as_deref(), Some("1920x1080"));
-        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("1920"));
-        assert_eq!(ini.get("gfx", "window_height").as_deref(), Some("1080"));
-        assert_eq!(ini.get("dlss", "upscaler").as_deref(), Some("taau"));
-        assert_eq!(ini.get("dlss", "frame_gen").as_deref(), Some("0"));
-        assert_eq!(ini.get("upscale", "render_quality").as_deref(), Some("native"));
-        assert_eq!(ini.get("upscale", "lock_render_size").as_deref(), Some("1"));
-        assert_eq!(ini.get("xc2", "fps").as_deref(), Some("60"));
+        assert_eq!(ini.get("am", "resolution").as_deref(), Some("2560x1440"));
+        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("2560"));
+        assert_eq!(ini.get("gfx", "window_height").as_deref(), Some("1440"));
+        assert_eq!(ini.get("kar", "fps").as_deref(), Some("60"));
+        assert_eq!(ini.get("nvnhle", "upscaler").as_deref(), Some("console"));
+        assert_eq!(ini.get("nvnhle", "vsync").as_deref(), Some("fifo"));
+        assert_eq!(ini.get("play", "capture_mouse").as_deref(), Some("false"));
         assert_eq!(ini.get("system", "language").as_deref(), Some("auto"));
+        // XC2-era keys that do nothing for Kirby on NVN-HLE are no longer written
+        assert_eq!(ini.get("xc2", "fps"), None);
+        assert_eq!(ini.get("dlss", "frame_gen"), None);
+        assert_eq!(ini.get("gfx", "present_mode"), None);
+    }
+
+    #[test]
+    fn ensure_play_paths_adds_kirby_keys_to_an_existing_ini_without_overriding_choices() {
+        let repo = tmp("kar-repo");
+        let game = tmp("kar-game");
+        let p = paths_with(&repo, &game);
+        // what the Options step leaves before setup runs, plus a frame rate the player chose in F1
+        fs::write(game.join(GAME_INI), "[nvnhle]\nupscaler = dlss\nvsync = mailbox\n\n[kar]\nfps = 30\n").unwrap();
+        ensure_play_paths(&game, &p).unwrap();
+        let ini = load(&game.join(GAME_INI)).unwrap();
+        assert_eq!(ini.get("nvnhle", "vsync").as_deref(), Some("mailbox"));
+        assert_eq!(ini.get("kar", "fps").as_deref(), Some("30"));
+        assert_eq!(ini.get("play", "capture_mouse").as_deref(), Some("false"));
+        assert_eq!(ini.get("nvnhle", "upscaler").as_deref(), Some("dlss"));
+        // no output chosen yet: 1440p, the window with it
+        assert_eq!(ini.get("am", "resolution").as_deref(), Some("2560x1440"));
+        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("2560"));
+
+        // "Automatic" (an empty [am] resolution) and a chosen window size are the player's: kept
+        fs::write(game.join(GAME_INI), "[am]\nresolution =\n\n[gfx]\nwindow_width = 0\nwindow_height = 0\n").unwrap();
+        ensure_play_paths(&game, &p).unwrap();
+        let ini = load(&game.join(GAME_INI)).unwrap();
+        assert_eq!(ini.get("am", "resolution").as_deref(), Some(""));
+        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("0"));
     }
 }

@@ -16,6 +16,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cwchar>
 #include <unordered_map>
 #include <utility>
@@ -26,6 +29,7 @@
 #include "nvnhle/embed.h"
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
@@ -200,8 +204,13 @@ void ApplyConfiguredSettings() {
     if (!std::getenv("EDEN_NX2_DLSS_PRESET")) _putenv_s("EDEN_NX2_DLSS_PRESET", model == "default" ? "default" : model.substr(0, 1).c_str());
 }
 
+// Frames NVN-HLE has presented (the overlay is drawn into each one): the first-start splash watches their rate. The runtime's
+// own frame tick (diag_frame_tick) does not advance on the NVN-HLE path.
+std::atomic<uint64_t> g_presented{0};
+
 // The play overlay over n2den's frames (n2den's replay thread).
 void OverlayRecord(void* user, const N2denNvnhle::OverlayDevice& d, const N2denNvnhle::OverlayFrame& f) {
+    g_presented.fetch_add(1, std::memory_order_relaxed);
     gfx::Overlay::ForeignDevice fd;
     fd.instance = static_cast<VkInstance>(d.instance);
     fd.physical = static_cast<VkPhysicalDevice>(d.physical);
@@ -222,13 +231,20 @@ void OverlayRecord(void* user, const N2denNvnhle::OverlayDevice& d, const N2denN
 void OverlayRelease(void* user) { static_cast<gfx::Overlay*>(user)->release_foreign(); }
 
 
-// ---- Shader loading splash ------------------------------------------------------------------------------------------------
+// ---- Pipeline loading splash ----------------------------------------------------------------------------------------------
 // While NVN-HLE rebuilds its pipeline cache and precompiles the shader store before the first frame (the game window stays
 // black), a small window over the game shows the exe's icon, a bar and the count, in the launcher's colours. Its own
 // thread and message loop; the library's workers only store the numbers and post a repaint.
+// First start (no shader store on disk yet: a new install, or a cleared cache): there is nothing to precompile, and the game
+// waits on pipelines NVN-HLE builds in the background while it loads (over a minute behind the loading screen, measured
+// 2026-11-28 on a fresh package install). The splash then shows NVN-HLE's own count of background builds (GetPipelineBuilds)
+// and a clock, and closes once that queue has stayed empty for a few seconds.
+// The window belongs to the game window (owned, not top-most): it stays above the game only, hides with it, and follows it.
 namespace splash {
 std::atomic<size_t> g_done{0}, g_total{0};
 std::atomic<bool> g_open{false}, g_closing{false};
+std::atomic<bool> g_first{false};                              // first-start mode (no count to show)
+std::chrono::steady_clock::time_point g_first_since;            // set before the splash thread starts
 std::atomic<HWND> g_hwnd{nullptr};
 HWND g_owner = nullptr;
 
@@ -254,8 +270,13 @@ void Paint(HWND h) {
     static HICON icon = static_cast<HICON>(::LoadImageW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 96, 96, 0));
     if (icon) ::DrawIconEx(dc, 28, (kH - 96) / 2, icon, 96, 96, 0, nullptr, DI_NORMAL);
 
-    const size_t done = g_done.load(), total = g_total.load();
+    const bool first = g_first.load();
+    uint64_t q_pending = 0, q_done = 0;
+    const bool have_queue = first && N2denNvnhle::GetPipelineBuilds(q_pending, q_done) && q_done + q_pending > 0;
+    const size_t done = have_queue ? static_cast<size_t>(q_done) : g_done.load();
+    const size_t total = have_queue ? static_cast<size_t>(q_done + q_pending) : g_total.load();
     const double frac = total ? std::min(1.0, static_cast<double>(done) / static_cast<double>(total)) : 0.0;
+    const double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_first_since).count();
     const int x0 = 148, x1 = kW - 32;
     ::SetBkMode(dc, TRANSPARENT);
     HFONT big = ::CreateFontW(-22, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -263,15 +284,30 @@ void Paint(HWND h) {
     HGDIOBJ old_font = ::SelectObject(dc, big);
     ::SetTextColor(dc, kText);
     RECT r1{x0, 38, x1, 70};
-    ::DrawTextW(dc, L"Compiling shaders", -1, &r1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    ::DrawTextW(dc, first ? L"Preparing pipelines" : L"Compiling pipelines", -1, &r1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    if (first) {   // the clock, right-aligned on the title row in the small font
+        HGDIOBJ prev = ::SelectObject(dc, small);
+        ::SetTextColor(dc, kDim);
+        wchar_t clock[16];
+        const int sec = static_cast<int>(since);
+        swprintf(clock, 16, L"%d:%02d", sec / 60, sec % 60);
+        ::DrawTextW(dc, clock, -1, &r1, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        ::SelectObject(dc, prev);
+        ::SetTextColor(dc, kText);
+    }
 
     // The bar: a sunken track and a gold fill that deepens towards its end (the launcher's build bar).
     RECT track{x0, 82, x1, 92};
     HBRUSH sunk = ::CreateSolidBrush(kSunken);
     ::FillRect(dc, &track, sunk);
     ::DeleteObject(sunk);
-    const int fill = static_cast<int>((x1 - x0) * frac);
-    for (int i = 0; i < fill; ++i) {
+    // First start: no total to count against, so a segment a third of the track wide sweeps across it every 1.6 s.
+    const int width = x1 - x0, seg = width / 3;
+    const int sweep = static_cast<int>(std::fmod(since, 1.6) / 1.6 * (width + seg)) - seg;
+    const bool sweeping = first && !have_queue;   // nothing counted yet: a moving segment
+    const int from = sweeping ? std::max(0, sweep) : 0;
+    const int fill = sweeping ? std::min(width, sweep + seg) : static_cast<int>(width * frac);
+    for (int i = from; i < fill; ++i) {
         const double k = static_cast<double>(i) / std::max(1, x1 - x0);
         const COLORREF c = RGB(static_cast<int>(GetRValue(kGold) + (GetRValue(kGoldDeep) - GetRValue(kGold)) * k),
                                static_cast<int>(GetGValue(kGold) + (GetGValue(kGoldDeep) - GetGValue(kGold)) * k),
@@ -287,11 +323,18 @@ void Paint(HWND h) {
     ::SelectObject(dc, small);
     ::SetTextColor(dc, kDim);
     wchar_t line[160];
-    swprintf(line, 160, L"%zu / %zu  (%d%%)", done, total, static_cast<int>(frac * 100.0));
+    if (first && have_queue) {
+        swprintf(line, 160, L"%zu / %zu pipelines  (%d%%)", done, total, static_cast<int>(frac * 100.0));
+    } else if (first) {
+        swprintf(line, 160, L"First start only: this can take a few minutes.");
+    } else {
+        swprintf(line, 160, L"%zu / %zu  (%d%%)", done, total, static_cast<int>(frac * 100.0));
+    }
     RECT r2{x0, 100, x1, 122};
     ::DrawTextW(dc, line, -1, &r2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     RECT r3{x0, 122, x1, 144};
-    ::DrawTextW(dc, L"First start takes a while; later starts are quick.", -1, &r3, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    ::DrawTextW(dc, first ? L"First start only; later starts are quick." : L"First start takes a while; later starts are quick.", -1, &r3,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     ::SelectObject(dc, old_font);
     ::DeleteObject(big);
     ::DeleteObject(small);
@@ -309,6 +352,53 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ERASEBKGND: return 1;
     case WM_NCHITTEST: return HTCAPTION;   // drag it anywhere
     case WM_APP + 1: ::InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_TIMER: {
+        // Follow the game window (centred on it), hide while it is minimised.
+        RECT o{};
+        if (g_owner && ::GetWindowRect(g_owner, &o)) {
+            if (::IsIconic(g_owner)) {
+                if (::IsWindowVisible(h)) ::ShowWindow(h, SW_HIDE);
+            } else {
+                const int x = o.left + ((o.right - o.left) - kW) / 2, y = o.top + ((o.bottom - o.top) - kH) / 2;
+                RECT me{};
+                ::GetWindowRect(h, &me);
+                if (me.left != x || me.top != y) ::SetWindowPos(h, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                if (!::IsWindowVisible(h)) ::ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+        }
+        if (!g_first.load()) return 0;
+        // First start: the background builds (NVN-HLE's count) are what the game waits on behind its loading screen. Once the
+        // queue has been empty for 3 s after something was built, the splash closes; 10 minutes close it regardless, and a
+        // double-click on it closes it at once.
+        static double last_t = 0, empty_since = -1;
+        static int logged = -1;
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_first_since).count();
+        uint64_t pending = 0, done = 0;
+        const bool known = N2denNvnhle::GetPipelineBuilds(pending, done);
+        if (known && pending == 0 && done > 0) {
+            if (empty_since < 0) empty_since = t;
+        } else if (known) {
+            empty_since = -1;
+        }
+        if (static_cast<int>(t) / 5 != logged) {
+            logged = static_cast<int>(t) / 5;
+            NXLOG_I(kTag, "first start: %.0f s, pipelines built %llu, queued %llu, frames presented %llu", t,
+                    static_cast<unsigned long long>(done), static_cast<unsigned long long>(pending),
+                    static_cast<unsigned long long>(g_presented.load(std::memory_order_relaxed)));
+        }
+        if ((empty_since >= 0 && t - empty_since >= 3.0) || t >= 600.0) {
+            NXLOG_I(kTag, "first start: splash closed after %.0f s (%s, %llu pipelines built)", t,
+                    t >= 600.0 ? "time limit" : "build queue empty", static_cast<unsigned long long>(done));
+            ::DestroyWindow(h);
+            return 0;
+        }
+        if (t - last_t >= 0.03) {
+            last_t = t;
+            ::InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_NCLBUTTONDBLCLK: ::DestroyWindow(h); return 0;   // the player can always dismiss it
     case WM_APP + 2: ::DestroyWindow(h); return 0;
     case WM_DESTROY: ::PostQuitMessage(0); return 0;
     }
@@ -327,11 +417,13 @@ void Run() {
         o = {0, 0, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN)};
     }
     const int x = o.left + ((o.right - o.left) - kW) / 2, y = o.top + ((o.bottom - o.top) - kH) / 2;
-    HWND h = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"Compiling shaders", WS_POPUP, x, y, kW, kH,
+    // Owned by the game window, not top-most: it stays above the game only (other programs can cover it) and hides with it.
+    HWND h = ::CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"Compiling pipelines", WS_POPUP, x, y, kW, kH,
                                g_owner, nullptr, wc.hInstance, nullptr);
     if (!h) { g_open.store(false); return; }
     g_hwnd.store(h);
     if (g_closing.load()) ::PostMessageW(h, WM_APP + 2, 0, 0);
+    ::SetTimer(h, 1, 33, nullptr);   // follow the game window; first start: the count and the clock
     ::ShowWindow(h, SW_SHOWNOACTIVATE);
     MSG msg;
     while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -339,16 +431,19 @@ void Run() {
         ::DispatchMessageW(&msg);
     }
     g_hwnd.store(nullptr);
+    g_first.store(false);
 }
 
 // stage: VideoCore::LoadCallbackStage (2 complete, 5 building pipelines).
 void OnProgress(void*, int stage, size_t value, size_t total) {
     if (stage == 2) {
+        if (g_first.load()) return;   // the (empty) preload ended; the first-start splash waits for the build queue
         g_closing.store(true);
         if (HWND h = g_hwnd.load()) ::PostMessageW(h, WM_APP + 2, 0, 0);
         return;
     }
     if (stage != 5 || total == 0) return;
+    g_first.store(false);             // a store after all (a partial one): show the count instead
     g_done.store(value);
     g_total.store(total);
     if (!g_open.exchange(true)) {
@@ -356,6 +451,24 @@ void OnProgress(void*, int stage, size_t value, size_t total) {
         std::thread(Run).detach();
     }
     if (HWND h = g_hwnd.load()) ::PostMessageW(h, WM_APP + 1, 0, 0);
+}
+
+// Opens the first-start splash when the title has no shader store under <data dir>\cache\shader\<program id>.
+void OpenIfFirstStart(const std::string& data_dir, uint64_t program_id) {
+    char id[17];
+    std::snprintf(id, sizeof id, "%016llx", static_cast<unsigned long long>(program_id));
+    const std::string store = data_dir + "\\cache\\shader\\" + id + "\\nvn_shader_store.bin";
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    const bool have = ::GetFileAttributesExA(store.c_str(), GetFileExInfoStandard, &fa) &&
+                      (static_cast<uint64_t>(fa.nFileSizeHigh) << 32 | fa.nFileSizeLow) >= 1024;
+    if (have || !nxrt::config_get_bool("nvnhle", "first_start_splash", true)) return;
+    NXLOG_I(kTag, "no shader store yet (%s): first start, the pipelines are built before the first frame", store.c_str());
+    g_first_since = std::chrono::steady_clock::now();
+    g_first.store(true);
+    if (!g_open.exchange(true)) {
+        g_closing.store(false);
+        std::thread(Run).detach();
+    }
 }
 }  // namespace splash
 }  // namespace
@@ -393,6 +506,7 @@ bool start(const StartDesc& desc, std::string* error) {
     ApplyConfiguredSettings();
     splash::g_owner = static_cast<HWND>(desc.native_window);
     N2denNvnhle::SetLoadProgress(&splash::OnProgress, nullptr);
+    splash::OpenIfFirstStart(data_dir, desc.program_id);
     if (!N2denNvnhle::Start(info, &err)) {
         NXLOG_E(kTag, "n2den NVN-HLE failed to start: %s", err.c_str());
         if (error) *error = err;

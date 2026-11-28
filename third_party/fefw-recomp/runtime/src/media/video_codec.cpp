@@ -512,14 +512,28 @@ void place(Pool& pool, uint32_t index, const Picture& p) {
     }
     const size_t pw = pool.w, ph = pool.h;
     std::vector<uint8_t>& image = pool.img(index);
-    image.assign(pw * ph + pw * ph / 2, 0);
-    std::memset(image.data(), 16, pw * ph);
-    std::memset(image.data() + pw * ph, 128, pw * ph / 2);
+    // The player reads these images without a lock (read_nv12 on its own thread). Blanking the image first and copying the picture
+    // over it afterwards gave a read that overlaps the placement a moment of black, so a picture that covers the image is copied
+    // straight in, with no blank step and no reallocation; black only fills what a smaller picture leaves uncovered (and an
+    // empty one).
+    const size_t need = pw * ph + pw * ph / 2;
+    const bool covers = !p.nv12.empty() && p.w >= pw && p.h >= ph && image.size() == need;
+    if (!covers) {
+        if (image.size() != need) image.assign(need, 0);
+        std::memset(image.data(), 16, pw * ph);
+        std::memset(image.data() + pw * ph, 128, pw * ph / 2);
+    }
     if (p.nv12.empty()) return;
     const size_t cw = std::min<size_t>(pw, p.w), chh = std::min<size_t>(ph, p.h);
     for (size_t y = 0; y < chh; y++) std::memcpy(&image[y * pw], &p.nv12[y * p.w], cw);
     for (size_t y = 0; y < chh / 2; y++) std::memcpy(&image[pw * ph + y * pw], &p.nv12[size_t(p.w) * p.h + y * p.w], cw);
 }
+
+// The image of a buffer's pool that holds its pictures. A player that makes one pool per buffer (each with a single image, as
+// Kirby Air Riders' film player does: two pools of one image) reads image 0 of each; one pool with an image per buffer (XC2)
+// reads the image at the buffer's index. Placing buffer 1's pictures at image 1 of a one-image pool left the image the player
+// reads at its initial black, and every other picture of Kirby's opening film came out black (a pulsing film, 2026-11-28).
+uint32_t pool_image_of(const Pool& pool, uint32_t buffer) { return pool.count() <= 1 ? 0 : buffer; }
 
 // Pairs decoded pictures with acquired buffers (both first in first out). Caller holds d.mu. Returns true when a fence completed.
 // Writes held pictures into the buffers waiting in "pend" (release order), fills their slot and lets the guest poll the sync
@@ -532,7 +546,7 @@ bool assign(Decoder& d) {
         Picture p = std::move(d.ready.front());
         d.ready.pop_front();
         auto it = d.pools.find(index);
-        if (Pool* pool = it == d.pools.end() ? nullptr : pool_of(it->second)) place(*pool, index, p);
+        if (Pool* pool = it == d.pools.end() ? nullptr : pool_of(it->second)) place(*pool, pool_image_of(*pool, index), p);
         else note_error("decoder %u: buffer %u has no image pool", d.id, index);
         if (index < d.slot.size()) {
             Decoder::Slot& s = d.slot[index];
@@ -556,7 +570,7 @@ bool assign(Decoder& d) {
             if (k < 40) {
                 auto it2 = d.pools.find(index);
                 if (Pool* pool = it2 == d.pools.end() ? nullptr : pool_of(it2->second)) {
-                    const std::vector<uint8_t>& im = pool->img(index);
+                    const std::vector<uint8_t>& im = pool->img(pool_image_of(*pool, index));
                     uint64_t h = 1469598103934665603ull;
                     for (size_t i = 0; i + 64 < im.size(); i += 4096) h = (h ^ im[i]) * 1099511628211ull;
                     if (k < 40) NXLOG_I("vcodec", "fill %u: buffer %u gen %llu h %016llx", k, index, static_cast<unsigned long long>(d.slot[index].gen),

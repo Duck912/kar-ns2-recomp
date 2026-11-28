@@ -105,7 +105,7 @@ async function renderFiles(el, ctx, cfg, status) {
       : chosen
         ? `<div class="tile"><span class="badge ok">${icon('check')}</span><div class="grow"><div class="title">${esc(t('wiz.files.ready'))}</div><div class="detail">${esc(report.path)}</div>
              <div class="checks">${chosen.checks.map((c) => `<span class="${c.ok ? 'ok' : 'bad'}">${c.ok ? '&#10003;' : '&#10007;'} ${esc(c.label)}</span>`).join('')}
-             ${report.dlc?.length ? `<span class="ok">&#10003; ${esc(t('wiz.files.addon'))} ${esc(report.dlc.join(', '))}</span>` : `<span class="bad">&#10007; ${esc(t('wiz.files.noAddon'))}</span>`}</div></div></div>`
+             ${report.dlc?.length ? `<span class="ok">&#10003; ${esc(t('wiz.files.addon'))} ${esc(report.dlc.join(', '))}</span>` : ''}</div></div></div>`
         : report
           ? `<div class="tile"><span class="badge bad">${icon('x')}</span><div class="grow"><div class="title">${esc(t('wiz.files.notUsable'))}</div><div class="detail">${esc(report.path)}</div>${(report.errors || []).map((e) => `<div class="detail">${esc(e)}</div>`).join('')}</div></div>`
           : `<div class="tile compact"><span class="faint">${esc(t('wiz.files.none'))}</span></div>`;
@@ -194,7 +194,7 @@ async function renderFiles(el, ctx, cfg, status) {
 const NH = {
   upscaler: { key: 'upscaler', def: 'console', opts: [['console', 'wiz.opt.up.console'], ['dlss', 'wiz.opt.up.dlss'], ['fsr3', 'wiz.opt.up.fsr3'], ['fsr1', 'wiz.opt.up.fsr1'], ['off', 'wiz.opt.up.off']] },
   dlss_model: { key: 'dlss_model', def: 'K', opts: [['K', 'wiz.opt.model.k'], ['J', 'J'], ['L', 'L'], ['M', 'M'], ['default', 'wiz.opt.model.default']] },
-  vsync: { key: 'vsync', def: 'mailbox', opts: [['mailbox', 'wiz.opt.vsync.mailbox'], ['fifo', 'wiz.opt.vsync.fifo'], ['immediate', 'wiz.opt.vsync.immediate']] },
+  vsync: { key: 'vsync', def: 'fifo', opts: [['fifo', 'wiz.opt.vsync.fifo'], ['mailbox', 'wiz.opt.vsync.mailbox'], ['immediate', 'wiz.opt.vsync.immediate']] },
 };
 
 async function renderOptions(el, ctx, cfg) {
@@ -236,6 +236,20 @@ async function renderOptions(el, ctx, cfg) {
 // ---- 3. build -----------------------------------------------------------------------------------------------------------
 function renderBuild(el, ctx, status) {
   let st = status;
+  // The clock: the launcher's start time, offset by the difference between its clock and this page's.
+  const clock = () => {
+    if (!st?.started_at) return '';
+    const skew = st.now ? Date.now() / 1000 - st.now : 0;
+    const end = st.finished_at && st.finished_at >= st.started_at ? st.finished_at + skew : Date.now() / 1000;
+    const s = Math.max(0, Math.round(end - (st.started_at + skew)));
+    const mmss = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    return st.finished_at && st.finished_at >= st.started_at ? t('wiz.build.took', { time: mmss }) : t('wiz.build.elapsed', { time: mmss });
+  };
+  const tick = setInterval(() => {
+    const node = el.querySelector('#build-clock');
+    if (!node || !document.body.contains(node)) { clearInterval(tick); return; }
+    node.textContent = clock();
+  }, 1000);
   const draw = () => {
     const pr = st?.progress || {};
     const steps = st?.steps || [];
@@ -251,6 +265,7 @@ function renderBuild(el, ctx, status) {
       <h1>${esc(finished ? t('wiz.build.done') : failed ? t('wiz.build.failed') : t('wiz.build.title'))}</h1>
       <p class="lead">${esc(failed ? (pr.message || '') : finished ? t('wiz.build.doneText') : (pr.message || t('wiz.build.lead')))}</p>
       <div class="bar"><span style="width:${pct.toFixed(1)}%"></span></div>
+      <div class="build-meta"><span>${running || finished ? `${Math.floor(finished ? 100 : pct)}%` : ''}</span><span id="build-clock">${esc(clock())}</span></div>
       <div class="step-list">${steps.map((s) => `<div class="tile ${s.state === 'todo' ? 'todo' : ''}">${badge(s)}<div class="grow"><div class="title">${esc(s.title)}</div>${s.detail ? `<div class="detail">${esc(s.detail)}</div>` : ''}</div></div>`).join('')}</div>
       ${showLog ? `<div class="log" id="log">${esc(logLines.slice(-300).join('\n'))}</div>` : ''}
       <div class="grow"></div>

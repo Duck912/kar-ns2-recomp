@@ -41,8 +41,8 @@ kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB 
 - rtld helper flag word: XC2's host handler writes 1 at rtld+0x3000. Assumed the same for Kirby, not verified.
 - Save sizes: from the program's control.nacp, not extracted yet (runtime defaults until then).
 - Game data: DONE 2026-11-27. The .nup's update package holds the whole 1.3.3 data set as plain files (every base file,
-  11 changed ones whole, 22 new): 621 files, 21.28 GB in F:/KAR/romfs. kar_setup.py --nup unpacks it; config/profiles/kar.ini
-  (tools/run/play-kar.cmd) reads game data, saves and the shader cache from F:/KAR.
+  11 changed ones whole, 22 new): 621 files, 21.28 GB. kar_setup.py --nup unpacks it into the install folder and links it at
+  kar/build/133/game/romfs, where config/profiles/kar.ini (tools/run/play-kar.cmd) reads it.
 - Streamline: copied into the boot folder's user/streamline.
 - First boots 2026-11-27 (90 s cap, guard_kar.ps1): boot 1 crashed (fiber used the creating thread's TLS), boot 2/3
   register corruption (fibers shared the worker thread's Ctx when moved between workers) - both fixed in the runtime's
@@ -68,7 +68,7 @@ kar_setup.py's profile step): main 50.6 M -> 23.8 M lifted instructions, 4.2 GB 
 ## Status 2026-11-27 15:45: runs, black picture
 
 `kar.exe` now runs past every start-up stop found so far and keeps running (40-45 s capped boots): game threads and job
-fibers run, NVN-HLE presents frames (2560x1440), audio output starts at ~5 s. The picture stays BLACK (user eye check).
+fibers run, NVN-HLE presents frames (2560x1440), audio output starts at ~5 s. The picture stays BLACK.
 
 Fixed on the way (all in this repo):
 - Runtime fibers: own context per fiber, running thread's TLS, SDK bookkeeping (ThreadType+0x70/0x78, FiberType state),

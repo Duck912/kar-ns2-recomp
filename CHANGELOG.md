@@ -4,9 +4,29 @@ Dated milestones for the Kirby Air Riders port. The entries from 2026-11-09 to 2
 belong to the base project (Xenoblade); the §-numbered evidence sections named in them are part of that
 project's internal notes, which are not published with this repository.
 
-## Unreleased
+## 2026-11-28 · 0.1.0 (first release)
 
-Early bring-up of **Kirby Air Riders** (Nintendo Switch 2, update 1.3.3). Not playable yet.
+The first release: **Kirby Air Riders** plays on PC from a player package that recompiles the player's own dump.
+
+- **Player package** (`tools/build/make-package-kar.ps1`, checked by `verify-package-kar.ps1`): the launcher, the
+  runtime as `xc2_rt.dll` with NVN-HLE linked in, a bundled Python with the lifter, and the setup engine. The setup
+  engine's package mode lifts the dump with the `karns2` profile and links `kar.exe` with Zig on the player's PC
+  (downloaded once, SHA-256 checked); the default number of compile jobs follows the RAM. The launcher's build page
+  shows a percentage, a clock and the time left.
+- **Play**: the title, menus and races at 60 fps with music and effects; the game's own DLSS on real NVIDIA DLSS and
+  AMD FSR 3.1 as an option; 4K output and a render scale in F1; one Switch player per gamepad with rumble per player.
+- **First start**: the opening movie plays. NVIDIA's hardware VP9 path gave no picture for the film's repeat frames
+  (Kirby decodes its films on the CPU now, `NXRT_MEDIA_HWDEC=0`), and a player that makes one image pool per buffer
+  read a picture that was never placed (every other frame black). A splash counts the graphics pipelines NVN-HLE
+  builds before the game can show its first frame (NVN-HLE 0.2.0: `GetPipelineBuilds`).
+- **Fixes**: the game window no longer captures the mouse (Kirby has no mouse controls); new installs start at 1440p,
+  60 fps, the game's DLSS and FIFO VSync.
+- **Known**: frame rates above 60 are experimental and can make the graphics driver reset. Tested on NVIDIA graphics
+  cards only.
+
+## Bring-up (2026-11-27)
+
+Early bring-up of **Kirby Air Riders** (Nintendo Switch 2, update 1.3.3).
 
 - **The CPU code translates completely.** All five modules (main, sdk, subsdk0, subsdk1, rtld) lift with no
   untranslated instruction word; main alone is 220,778 functions and 9,799 jump tables
