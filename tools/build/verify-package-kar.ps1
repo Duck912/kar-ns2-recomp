@@ -28,7 +28,7 @@ $pkgFiles = @(
     'tools\python\python.exe', 'tools\python\Lib\site-packages\nxrecomp\program.py',
     'tools\python\Lib\site-packages\games\karns2\config.py',
     'engine\kar_setup.py', 'engine\xcde_setup.py', 'engine\xc2_setup.py',
-    'tools\analysis\nup_extract.py', 'tools\analysis\nro2nso.py', 'tools\mods\exefs_patch.py',
+    'tools\analysis\nup_extract.py', 'tools\analysis\nro2nso.py', 'tools\mods\exefs_patch.py', 'tools\report.py',
     'kar\kar.ico', 'kar\supported_builds.txt', 'kar\sites\sites-main.txt', 'kar\sites\sites-sdk.txt', 'kar\sites\sites-rtld.txt',
     'xc2\src\xc2_stub.cpp', 'xc2\src\xc2_modules.h', 'third_party\nxrecomp\recomp\include\nxrecomp\cxx.h',
     'licenses\LICENSE', 'licenses\THIRD_PARTY_NOTICES.md', 'licenses\BUNDLED_TOOLS.txt', 'licenses\LICENSE-DejaVu.txt',
