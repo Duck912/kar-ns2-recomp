@@ -196,7 +196,7 @@ async function renderFiles(el, ctx, cfg, status) {
 
 // ---- 2. options ---------------------------------------------------------------------------------------------------------
 const NH = {
-  upscaler: { key: 'upscaler', def: 'console', opts: [['console', 'wiz.opt.up.console'], ['dlss', 'wiz.opt.up.dlss'], ['fsr3', 'wiz.opt.up.fsr3'], ['fsr1', 'wiz.opt.up.fsr1'], ['off', 'wiz.opt.up.off']] },
+  upscaler: { key: 'upscaler', def: 'console', opts: [['console', 'wiz.opt.up.console'], ['dlss', 'wiz.opt.up.dlss'], ['fsr3', 'wiz.opt.up.fsr3'], ['fsr1', 'wiz.opt.up.fsr1']] },
   dlss_model: { key: 'dlss_model', def: 'K', opts: [['K', 'wiz.opt.model.k'], ['J', 'J'], ['L', 'L'], ['M', 'M'], ['default', 'wiz.opt.model.default']] },
   vsync: { key: 'vsync', def: 'fifo', opts: [['fifo', 'wiz.opt.vsync.fifo'], ['mailbox', 'wiz.opt.vsync.mailbox'], ['immediate', 'wiz.opt.vsync.immediate']] },
 };

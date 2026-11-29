@@ -1615,7 +1615,7 @@ void Overlay::Impl::draw_perf_hud(const FrameInfo& f, double now_s) {
         const std::string up = nvn::n2den::get_setting("nvn_upscaler"), win = nvn::n2den::get_setting("scaling_filter");
         const char* model = std::getenv("EDEN_NX2_DLSS_PRESET");
         draw_kv(y, cAmber, "Renderer", "NVN-HLE (Vulkan)"); y += line_h;
-        const char* up_name = up == "Auto" ? (zh ? "主机原版 (游戏 DLSS)" : "Console (game DLSS)") : up == "Dlss" ? (zh ? "DLSS (全部替换)" : "DLSS (all upscalers)")
+        const char* up_name = up == "Auto" ? (zh ? "主机原版 (游戏 NDSR)" : "Console (game NDSR)") : up == "Dlss" ? (zh ? "DLSS (全部替换)" : "DLSS (all upscalers)")
                             : up == "Fsr3" ? "FSR 3.1" : up == "Fsr1" ? "FSR 1" : up == "Copy" ? (zh ? "关闭 (双线性)" : "Off (bilinear)") : up.c_str();
         draw_kv(y, cAmber, zh ? "超分器" : "Upscaler", up_name); y += line_h;
         if (up == "Auto" || up == "Dlss") {   // only DLSS has a model

@@ -177,7 +177,7 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 /// are not only for a new file: the launcher's Options step writes [nvnhle] keys before setup runs, so nxrt.ini already
 /// exists when setup gets here.
 ///   [kar] fps = 60                 above 60 the CPU/GPU frame overlap causes GPU resets for now; the runtime's default is 60 too
-///   [nvnhle] upscaler = console    the game's own DLSS network on real DLSS (AMD FSR 3.1 stands in without the files)
+///   [nvnhle] upscaler = console    the game's own NDSR network drawn by real DLSS (AMD FSR 3.1 stands in without the files)
 ///   [nvnhle] vsync = fifo          NVN-HLE's own default would be mailbox
 ///   [play] capture_mouse = false   Kirby has no mouse controls: the pointer is never locked to the window
 const KAR_DEFAULTS: [(&str, &str, &str); 4] =
@@ -211,6 +211,12 @@ pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
     // Written whenever it is missing; the settings page edits it afterwards.
     if ini.get("system", "language").unwrap_or_default().trim().is_empty() {
         ini.set("system", "language", "auto");
+        changed = true;
+    }
+    // "off" is no longer offered (Kirby's 3D picture needs an upscaling pass; without one it comes out washed out): an install
+    // that chose it with an older launcher or F1 page goes back to Console.
+    if ini.get("nvnhle", "upscaler").unwrap_or_default().trim().eq_ignore_ascii_case("off") {
+        ini.set("nvnhle", "upscaler", "console");
         changed = true;
     }
     for (s, k, v) in KAR_DEFAULTS {
@@ -354,5 +360,20 @@ mod tests {
         let ini = load(&game.join(GAME_INI)).unwrap();
         assert_eq!(ini.get("am", "resolution").as_deref(), Some(""));
         assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn ensure_play_paths_moves_upscaler_off_to_console() {
+        let repo = tmp("off-repo");
+        let game = tmp("off-game");
+        let p = paths_with(&repo, &game);
+        fs::write(game.join(GAME_INI), "[nvnhle]
+upscaler = Off
+vsync = mailbox
+").unwrap();
+        ensure_play_paths(&game, &p).unwrap();
+        let ini = load(&game.join(GAME_INI)).unwrap();
+        assert_eq!(ini.get("nvnhle", "upscaler").as_deref(), Some("console"));
+        assert_eq!(ini.get("nvnhle", "vsync").as_deref(), Some("mailbox"));
     }
 }

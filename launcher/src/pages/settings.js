@@ -31,7 +31,8 @@ const SECTIONS = [
       // Defaults match what settings.rs writes for a new install: console upscaler, FIFO VSync.
       { id: 'nh_upscaler', type: 'select', label: 'settings.nhUpscaler.label', sec: 'nvnhle', key: 'upscaler', def: 'console',
         options: [['console', 'settings.nhUpscaler.console'], ['dlss', 'settings.nhUpscaler.dlss'],
-          ['fsr3', 'settings.nhUpscaler.fsr3'], ['fsr1', 'settings.nhUpscaler.fsr1'], ['off', 'settings.nhUpscaler.off']],
+          ['fsr3', 'settings.nhUpscaler.fsr3'], ['fsr1', 'settings.nhUpscaler.fsr1']],
+        // No "off": Kirby's 3D picture needs an upscaling pass (without one it comes out washed out).
         hint: 'settings.nhUpscaler.hint',
         // the DLSS files (NVIDIA's Streamline, downloaded here) while DLSS can run
         status: 'dlss', showStatus: (m) => m.nh_upscaler === 'console' || m.nh_upscaler === 'dlss' },

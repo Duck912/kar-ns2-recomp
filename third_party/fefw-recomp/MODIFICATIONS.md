@@ -293,3 +293,8 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
 - **2026-11-28 (NVN-HLE upscaler: AMD FSR 3.1):**
   - `runtime/src/gfx/nvn/nvn_n2den.cpp`, `runtime/include/nxrt/nvn_n2den.h`: `[nvnhle] upscaler = fsr3` sets NVN-HLE's `nvn_upscaler = Fsr3` (AMD FSR 3.1 in place of DLSS, any GPU).
   - `runtime/src/gfx/play/play_ui.cpp`: the F1 Graphics page's Upscaler card offers FSR 3.1.
+
+- **2026-11-29 (NVN-HLE upscaler: no Off, Console named NDSR):**
+  - `runtime/src/gfx/nvn/nvn_n2den.cpp`: a saved `[nvnhle] upscaler = off` runs as Console (`nvn_upscaler = Auto`); NVN-HLE's bilinear Copy left Kirby Air Riders' picture broken.
+  - `runtime/src/gfx/play/play_ui.cpp`: the F1 Upscaler card no longer offers Off, and Console is labelled as the game's own NDSR (drawn by NVIDIA DLSS); the Render scale hint says the same.
+  - `runtime/src/gfx/overlay.cpp`: the overlay's Upscaler line reads Console (game NDSR).

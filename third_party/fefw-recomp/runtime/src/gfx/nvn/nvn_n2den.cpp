@@ -175,7 +175,9 @@ uint64_t MappingGeneration(void*) { return mem::vm_generation() + mem::heap_epoc
 void ApplyConfiguredSettings() {
     struct Map { const char* ini; const char* setting; const char* fallback; const char* const* from; const char* const* to; int n; };
     static const char* const kUpFrom[] = {"console", "dlss", "fsr3", "fsr1", "off"};
-    static const char* const kUpTo[] = {"Auto", "Dlss", "Fsr3", "Fsr1", "Copy"};
+    // "off" (offered by older launchers and F1 pages) runs as Console: Kirby's 3D picture needs an upscaling pass, and NVN-HLE's
+    // Copy leaves it washed out. NXRT_NVNHLE_SETTINGS=nvn_upscaler=Copy still reaches Copy for testing.
+    static const char* const kUpTo[] = {"Auto", "Dlss", "Fsr3", "Fsr1", "Auto"};
     static const char* const kFilterFrom[] = {"bilinear", "bicubic", "lanczos", "fsr", "sgsr", "area"};
     static const char* const kFilterTo[] = {"Bilinear", "Bicubic", "Lanczos", "Fsr", "Sgsr", "Area"};
     static const char* const kVsyncFrom[] = {"mailbox", "fifo", "immediate"};
