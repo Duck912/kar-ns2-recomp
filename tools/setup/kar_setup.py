@@ -126,9 +126,9 @@ xcde.nvnhle_dist = nvnhle_dist
 # The prebuilt NVN-HLE library a checkout links against: the zip attached to this repository's v0.1.0 release (its source,
 # n2den-nvnhle-src-0.2.0.zip, beside it). KAR_NVNHLE_DIST (a folder with lib/n2den_nvnhle_bundle.lib and
 # include/nvnhle/embed.h) wins over the download, for a library built locally.
-NVNHLE_VERSION = "0.2.0"
-NVNHLE_URL = "https://github.com/Duck912/kar-ns2-recomp/releases/download/v0.1.0/n2den-nvnhle-0.2.0-windows-x64.zip"
-NVNHLE_SHA256 = "dd7dd17a4c0ab70455df65d547788c1bba4a4d5bd758f1187296a1b40c769bc3"
+NVNHLE_VERSION = "0.3.0"
+NVNHLE_URL = "https://github.com/Duck912/kar-ns2-recomp/releases/download/v0.1.2/n2den-nvnhle-0.3.0-windows-x64.zip"
+NVNHLE_SHA256 = "4a33641584c9cbb32bd360b4e674b9c31b14a601aa7a84c7d22f940f10d1dcc1"
 
 
 def step_nvnhle(r, repo):
