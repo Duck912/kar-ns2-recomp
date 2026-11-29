@@ -392,6 +392,12 @@ static void kar_resolve_settings() {
             g_kar_ratio > 0 ? "fixed" : "dynamic", g_kar_ratio, g_kar_limit_w, g_kar_limit_h);
 }
 
+// KAR_NATIVE_FLOOR=1: the old 0.5 floor for the dynamic-resolution steps on a native 4K output (it caused the race-start
+// smear; kept only to compare).
+static bool kar_native_floor() {
+    static const bool on = [] { const char* v = std::getenv("KAR_NATIVE_FLOOR"); return v && *v == '1'; }();
+    return on;
+}
 // Writes the resolved state into the loaded game: the DLSS layer's quality ratio table (main+0x5f5bc00, 7 floats the
 // dynamic resolution steps through) and its input limit (five copies, dynimm sites in kar/sites, read each time they run),
 // from the shipped values kept on the first call; and the 4K output switch NVN-HLE reads at every upscale.
@@ -424,7 +430,12 @@ static void kar_apply_settings() {
         if (g_kar_ratio > 0 && i > 0 && g_kar_native) nr = static_cast<float>(g_kar_ratio);   // native: every step is the share
         else if (g_kar_ratio > 0 && i > 0 && r < g_kar_ratio) nr = static_cast<float>(g_kar_ratio);   // steps below: up to it
         else if (g_kar_ratio == 0 && g_kar_out4k && !g_kar_native && r < 0.75f) nr = 0.75f;   // DLSS at 4K takes 1920x1080 and up
-        else if (g_kar_ratio == 0 && g_kar_out4k && g_kar_native && r < 0.5f) nr = 0.5f;      // (native: 0.5 of 3840x2160)
+        // Native 4K output keeps the shipped low steps (0.333 is 1280x720 of 3840x2160). Raising them to 0.5 moved only the
+        // scene's viewport: the DLSS layer sizes its post-chain targets from its own per-step table, filled from this one
+        // when the layer is built (main+0x5b661a0), so on the low step the scene was drawn at 1920x1080 into 1280x720
+        // targets and the frame showed its top-left two thirds with the edges stretched (the race-start smear).
+        // KAR_NATIVE_FLOOR=1 brings the 0.5 floor back.
+        else if (g_kar_ratio == 0 && g_kar_out4k && g_kar_native && r < 0.5f && kar_native_floor()) nr = 0.5f;
         uint32_t w;
         std::memcpy(&w, &nr, 4);
         if (read_word(kRatios + 4 * i) != w) write_word(kRatios + 4 * i, w);
