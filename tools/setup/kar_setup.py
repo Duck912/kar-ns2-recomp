@@ -73,6 +73,12 @@ GAME_ENV = {
     # from ~740 packets), so a first start (no save yet) sat on a black screen. Kirby's films are 1080p VP9, which libvpx plays at
     # 60 fps (measured 2026-11-28).
     "NXRT_MEDIA_HWDEC": "0",
+    # Pool copies in GPU memory: draws stop reading game memory over PCIe. The embed tracks the game's CPU writes with
+    # GetWriteWatch, and one reservation per MapPhysicalMemory stretch keeps that to one call per stretch instead of
+    # one per 64 KiB granule (alone, the polling cost as much CPU as the copies saved). Race replay on an RTX 5080 at
+    # 4K: 51 -> 70 fps (2 runs per arm, 2026-11-29); it also keeps the dynamic resolution off the low steps.
+    "EDEN_NX2_EMBED_WRITE_WATCH": "1",
+    "NXRT_MEMORY_VAMM_WW_RUNS": "1",
 }
 
 
