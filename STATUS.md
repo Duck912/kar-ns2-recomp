@@ -15,6 +15,7 @@ The history of the base project (Xenoblade) is kept in the changelog below the K
 | 2026-11-28 | **Player package**: `tools/build/make-package-kar.ps1` (launcher, runtime DLL with NVN-HLE, bundled Python); the player's PC recompiles the dump with Zig in about 15 minutes on 16 threads | [README.md](README.md) |
 | 2026-11-28 | **First start**: the opening movie plays (software VP9 decode; one-image pools fed correctly), a splash counts the graphics pipelines NVN-HLE builds | [CHANGELOG.md](CHANGELOG.md) |
 | 2026-11-28 | **v0.1.0**, the first release | [Releases](../../releases) |
+| 2026-11-28 | **v0.1.1**, a hotfix: render scale Balanced no longer gives a black scene; the launcher finds the DLSS files setup downloaded | [CHANGELOG.md](CHANGELOG.md) |
 
 ## Current limits
 

@@ -4,6 +4,19 @@ Dated milestones for the Kirby Air Riders port. The entries from 2026-11-09 to 2
 belong to the base project (Xenoblade); the §-numbered evidence sections named in them are part of that
 project's internal notes, which are not published with this repository.
 
+## 2026-11-28 · 0.1.1 (hotfix)
+
+- **Render scale Balanced gave a black 3D scene** (menus and captions still drew). Its share was 0.58, which is not
+  one of the steps of the game's DLSS layer (the nearest is 7/12 = 0.583); at a share that is not a step the game runs
+  no upscale at all. Balanced is now 7/12 (`xc2/src/xc2_boot.cpp`). The fix is in `xc2_rt.dll`: an existing install
+  takes it at the next Play, with no rebuild of the game.
+- **At 1440p output a fixed render scale left the scene small in the top-left corner.** The input limit was rounded
+  down to an even width (1492 for Balanced) while the game rounds its steps up (1494x840, 1707x960, 854x480); the
+  limit is now rounded up the same way. 4K output was not affected: its sizes are whole numbers.
+- **The launcher reported the DLSS files as missing after a build that had downloaded them.** Setup unpacks NVIDIA
+  Streamline into `user\streamline` (where NVN-HLE loads it); the launcher's check only looked in
+  `upscalers\streamline`. It now looks in `user\streamline` first.
+
 ## 2026-11-28 · 0.1.0 (first release)
 
 The first release: **Kirby Air Riders** plays on PC from a player package that recompiles the player's own dump.

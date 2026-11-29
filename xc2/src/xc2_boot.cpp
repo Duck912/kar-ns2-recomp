@@ -357,7 +357,7 @@ static void kar_resolve_settings() {
     double share = 0.0;
     if (q == "native") share = 1.0;
     else if (q == "quality") share = 2.0 / 3.0;
-    else if (q == "balanced") share = 0.58;
+    else if (q == "balanced") share = 7.0 / 12.0;   // the game's own 0.583 step: its DLSS layer runs no upscale at a share that is not one of its steps (0.58: black scene)
     else if (q == "performance") share = 0.5;
     else if (q == "ultra_performance") share = 1.0 / 3.0;
     // Native output: the share is of the output and the input limit follows it (the game's DLSS layer runs no upscale above
@@ -367,8 +367,10 @@ static void kar_resolve_settings() {
         g_kar_ratio = share > 0.8 ? 0.8 : share;
         g_kar_capped = share > 0.8;
         const double r = g_kar_ratio > 0 ? g_kar_ratio : 0.8;
-        g_kar_limit_w = static_cast<uint32_t>(bw * r + 0.5) & ~1u;
-        g_kar_limit_h = static_cast<uint32_t>(bh * r + 0.5) & ~1u;
+        // Rounded up, as the game sizes its own steps (2560x1440: 0.583 -> 1494x840, 0.667 -> 1707x960, 0.333 -> 854x480).
+        // A limit below the step's size left the scene un-upscaled in a corner of the picture.
+        g_kar_limit_w = static_cast<uint32_t>(std::ceil(bw * r - 1e-6));
+        g_kar_limit_h = static_cast<uint32_t>(std::ceil(bh * r - 1e-6));
         NXLOG_I("kar", "native output %ux%u, render scale %s (%.3f, input limit %ux%u)", bw, bh, g_kar_ratio > 0 ? "fixed" : "dynamic",
                 r, g_kar_limit_w, g_kar_limit_h);
         return;

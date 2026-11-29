@@ -669,6 +669,54 @@ fn files_in(dirs: &[PathBuf], sets: &[&[&str]], what: &str) -> FeatureFiles {
     FeatureFiles { found: false, detail: format!("{} not found in {}", what, dirs.iter().map(|d| dump::fwd(d)).collect::<Vec<_>>().join(", ")) }
 }
 
+/// Where the DLSS files are looked for. The setting's folder alone when one is set; else the first default folder holding
+/// sl.interposer.dll (the game needs every file there). NVN-HLE loads Streamline from <exe folder>/user/streamline, and the
+/// setup's streamline step unpacks straight into it: files there are in place even when upscalers/streamline is empty.
+fn streamline_dirs(dlss_dir: &str, game: &Path, exe: &Path) -> Vec<PathBuf> {
+    let mut sl = upscaler_dirs(dlss_dir, "streamline", game, exe);
+    if !dlss_dir.trim().is_empty() {
+        return sl[..1].to_vec();
+    }
+    if let Some(d) = exe.parent().map(|d| d.join("user").join("streamline")) {
+        if !sl.contains(&d) {
+            sl.insert(0, d);
+        }
+    }
+    sl.iter().find(|d| d.join("sl.interposer.dll").is_file()).cloned().map(|d| vec![d]).unwrap_or(sl)
+}
+
+const DLSS_FILES: [&str; 4] = ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll"];
+
+#[cfg(test)]
+mod streamline_tests {
+    use super::*;
+
+    fn put(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        for f in DLSS_FILES {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+    }
+
+    /// What setup leaves behind: the files in user/streamline only. The launcher must report them found.
+    #[test]
+    fn files_setup_unpacked_are_found() {
+        let game = std::env::temp_dir().join(format!("kar-sl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        let exe = game.join("kar.exe");
+        assert!(!files_in(&streamline_dirs("", &game, &exe), &[&DLSS_FILES], "the Streamline files").found);
+        put(&game.join("user").join("streamline"));
+        let r = files_in(&streamline_dirs("", &game, &exe), &[&DLSS_FILES], "the Streamline files");
+        assert!(r.found && r.detail.ends_with("user/streamline"), "{}", r.detail);
+        // a folder set by hand is the only one looked at
+        let own = game.join("mine");
+        assert!(!files_in(&streamline_dirs(own.to_str().unwrap(), &game, &exe), &[&DLSS_FILES], "the Streamline files").found);
+        put(&own);
+        assert!(files_in(&streamline_dirs(own.to_str().unwrap(), &game, &exe), &[&DLSS_FILES], "the Streamline files").found);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+}
+
 #[tauri::command]
 fn upscaler_files(app: AppHandle, fsr_dir: String, dlss_dir: String) -> Result<UpscalerFiles, String> {
     let cfg = load_config(&app);
@@ -682,16 +730,10 @@ fn upscaler_files(app: AppHandle, fsr_dir: String, dlss_dir: String) -> Result<U
         }
     }
     // Streamline: the game takes the setting's folder, else the first default folder holding sl.interposer.dll, and needs every file there
-    let sl = upscaler_dirs(&dlss_dir, "streamline", &game, &exe);
-    let sl_pick: Vec<PathBuf> = if !dlss_dir.trim().is_empty() {
-        sl[..1].to_vec()
-    } else {
-        sl.iter().find(|d| d.join("sl.interposer.dll").is_file()).cloned().map(|d| vec![d]).unwrap_or(sl.clone())
-    };
-    const DLSS: [&str; 4] = ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll"];
+    let sl_pick = streamline_dirs(&dlss_dir, &game, &exe);
     Ok(UpscalerFiles {
         fsr_upscaling: files_in(&fsr, &[&["amd_fidelityfx_upscaler_vk.dll"], &["amd_fidelityfx_vk.dll"]], "amd_fidelityfx_upscaler_vk.dll"),
-        dlss: files_in(&sl_pick, &[&DLSS], "the Streamline files"),
+        dlss: files_in(&sl_pick, &[&DLSS_FILES], "the Streamline files"),
     })
 }
 
