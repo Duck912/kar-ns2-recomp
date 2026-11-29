@@ -3274,6 +3274,9 @@ int main(int argc, char **argv) {
     // The F1 menu's title (the runtime's default is Xenoblade Chronicles 2).
     if (game_kar) nxrt::play::set_menu_title("Kirby Air Riders");
     else if (game_xcde) nxrt::play::set_menu_title("Xenoblade Chronicles: Definitive Edition", "异度神剑 终极版");
+    // The "Preparing pipelines" splash in the Xenoblade launchers' colours (midnight indigo, cream text, ice-blue bar;
+    // launcher/src/theme.css). Kirby keeps the runtime's default palette, its own launcher's.
+    if (!game_kar) nxrt::nvn::n2den::set_splash_theme({0x0d1020, 0x2a3060, 0x0a0c19, 0xf3eee2, 0xb8b2c6, 0x9debff, 0x318cac});
     if (nvn_n2den && (headless || !nxrt::nvn::n2den::available()))
         die(headless ? "--nvn n2den needs a window" : "this build has no n2den NVN-HLE (configure the runtime with NXRT_N2DEN_DIST)");
     std::unique_ptr<nxrt::gfx::Device> gfx_device;

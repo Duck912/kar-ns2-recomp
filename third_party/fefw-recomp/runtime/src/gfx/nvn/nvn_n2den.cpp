@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
+#include <deque>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -36,6 +37,7 @@
 #include "nxrt/memory.h"
 #include "nxrt/nvn.h"
 #include "nxrt/overlay.h"
+#include "nxrt/tt.h"
 
 namespace nxrt::nvn::n2den {
 namespace debug {   // nvn_debug_tools.cpp
@@ -149,13 +151,20 @@ bool QueryMapped(void*, uint64_t va, uint64_t* end) {
     const uint64_t page = va & ~uint64_t{0xfff};
     uint64_t e = b.addr + b.size;
     if (b.state == mem::kMemHeap) {
-        // the whole rest of the block when the table says so, else just this page (or nothing)
-        const int all = mem::heap_rw_pages(page, e - page);
-        if (all != 1) {
-            const int one = mem::heap_rw_pages(page, 0x1000);
-            if (one != 1) return false;
-            e = page + 0x1000;
+        // The run of committed, readable pages from here (heap_readable_span commits nothing: heap_rw_pages over the rest of a
+        // block committed every granted page of it on a lazy heap). When the page table cannot say ([memory] fast_query off,
+        // outside its view), VirtualQuery answers, as without this callback.
+        uint64_t span_end = 0;
+        const int r = mem::heap_readable_span(page, e, &span_end);
+        if (r == 0) return false;
+        if (r < 0) {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!::VirtualQuery(reinterpret_cast<void*>(page), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT ||
+                (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+                return false;
+            span_end = reinterpret_cast<uint64_t>(mbi.BaseAddress) + mbi.RegionSize;
         }
+        e = std::min(e, span_end);
     }
     *end = e;
     return true;
@@ -248,14 +257,26 @@ void OverlayRelease(void* user) { static_cast<gfx::Overlay*>(user)->release_fore
 namespace splash {
 std::atomic<size_t> g_done{0}, g_total{0};
 std::atomic<bool> g_open{false}, g_closing{false};
+// First-start timer state, reset for every session by OpenIfFirstStart (they were function statics that survived a restart of
+// the library within the process).
+double g_last_t = 0, g_empty_since = -1;
+int g_logged = -1;
+// The readiness window: one sample per timer tick (NVN-HLE's GetPipelineReadiness), the last few seconds.
+struct ReadySample { double t; uint64_t presents, skipped, stall_us; };
+std::deque<ReadySample> g_ready;
+// Hidden after the game presented normally; shown again while it is held up by pipelines (the first 10 minutes).
+bool g_hidden = false;
+double g_bad_since = -1;
 std::atomic<bool> g_first{false};                              // first-start mode (no count to show)
 std::chrono::steady_clock::time_point g_first_since;            // set before the splash thread starts
 std::atomic<HWND> g_hwnd{nullptr};
 HWND g_owner = nullptr;
 
-constexpr COLORREF kBg = RGB(0xf0, 0xea, 0xd6), kBorder = RGB(0xd2, 0xb4, 0x8c), kSunken = RGB(0xe8, 0xdd, 0xc2),
-                   kText = RGB(0x20, 0x1b, 0x42), kDim = RGB(0x5a, 0x50, 0x70), kGold = RGB(0xe9, 0xc8, 0x4a),
-                   kGoldDeep = RGB(0x8a, 0x5a, 0x00);
+// The launcher's colours (set_splash_theme from the game's boot code; the default is Kirby's launcher palette). kGold and
+// kGoldDeep are the bar's two ends whatever the theme.
+COLORREF kBg = RGB(0xf0, 0xea, 0xd6), kBorder = RGB(0xd2, 0xb4, 0x8c), kSunken = RGB(0xe8, 0xdd, 0xc2),
+         kText = RGB(0x20, 0x1b, 0x42), kDim = RGB(0x5a, 0x50, 0x70), kGold = RGB(0xe9, 0xc8, 0x4a),
+         kGoldDeep = RGB(0x8a, 0x5a, 0x00);
 constexpr int kW = 480, kH = 168;
 
 void Paint(HWND h) {
@@ -338,7 +359,9 @@ void Paint(HWND h) {
     RECT r2{x0, 100, x1, 122};
     ::DrawTextW(dc, line, -1, &r2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     RECT r3{x0, 122, x1, 144};
-    ::DrawTextW(dc, first ? L"First start only; later starts are quick." : L"First start takes a while; later starts are quick.", -1, &r3,
+    const bool holding = first && N2denNvnhle::GetPipelineReadiness().holding;
+    ::DrawTextW(dc, holding ? L"The game is paused until the pipelines are ready."
+                    : first ? L"First start only; later starts are quick." : L"First start takes a while; later starts are quick.", -1, &r3,
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     ::SelectObject(dc, old_font);
     ::DeleteObject(big);
@@ -368,37 +391,94 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 RECT me{};
                 ::GetWindowRect(h, &me);
                 if (me.left != x || me.top != y) ::SetWindowPos(h, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                if (!::IsWindowVisible(h)) ::ShowWindow(h, SW_SHOWNOACTIVATE);
+                if (!g_hidden && !::IsWindowVisible(h)) ::ShowWindow(h, SW_SHOWNOACTIVATE);
             }
         }
         if (!g_first.load()) return 0;
-        // First start: the background builds (NVN-HLE's count) are what the game waits on behind its loading screen. Once the
-        // queue has been empty for 3 s after something was built, the splash closes; 10 minutes close it regardless, and a
-        // double-click on it closes it at once.
-        static double last_t = 0, empty_since = -1;
-        static int logged = -1;
+        // First start: closes once the game presents normally (below); 10 minutes close it regardless, and a double-click on it
+        // closes it at once.
         const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_first_since).count();
         uint64_t pending = 0, done = 0;
-        const bool known = N2denNvnhle::GetPipelineBuilds(pending, done);
-        if (known && pending == 0 && done > 0) {
-            if (empty_since < 0) empty_since = t;
-        } else if (known) {
-            empty_since = -1;
+        N2denNvnhle::GetPipelineBuilds(pending, done);   // shown on the splash; the close rule below does not use it
+        // Close when the game is presenting normally, not when the build queue is momentarily empty (XC:DE's queue was empty
+        // after 8 s with 50 of its pipelines built; the game had not asked for the rest yet). Over the last 3 s: at least 12
+        // presents with no gap over 0.5 s, no draw skipped for an unbuilt pipeline, under 150 ms of the replay thread compiling
+        // or waiting for pipelines, and no such stall now. The game keeps running behind the splash either way.
+        const N2denNvnhle::PipelineReadiness rd = N2denNvnhle::GetPipelineReadiness();
+        g_ready.push_back({t, rd.presents, rd.skipped_draws, rd.stall_us});
+        while (!g_ready.empty() && t - g_ready.front().t > 3.5) g_ready.pop_front();
+        bool ready = false;
+        uint64_t win_presents = 0, win_skipped = 0, win_stall_ms = 0;
+        double win_gap = 0;
+        {
+            size_t first = 0;   // the oldest sample at least 3 s old
+            while (first + 1 < g_ready.size() && t - g_ready[first + 1].t >= 3.0) ++first;
+            const ReadySample& a = g_ready[first];
+            const ReadySample& b = g_ready.back();
+            if (t >= 3.0 && b.t - a.t >= 3.0) {
+                win_presents = b.presents - a.presents;
+                win_skipped = b.skipped - a.skipped;
+                win_stall_ms = (b.stall_us - a.stall_us) / 1000;
+                double last_change = a.t;
+                for (size_t k = first + 1; k < g_ready.size(); ++k) {
+                    if (g_ready[k].presents != g_ready[k - 1].presents) {
+                        win_gap = std::max(win_gap, g_ready[k].t - last_change);
+                        last_change = g_ready[k].t;
+                    }
+                }
+                win_gap = std::max(win_gap, b.t - last_change);
+                ready = win_presents >= 12 && win_gap <= 0.5 && win_skipped == 0 && win_stall_ms < 150 && rd.stall_active == 0;
+            }
         }
-        if (static_cast<int>(t) / 5 != logged) {
-            logged = static_cast<int>(t) / 5;
-            NXLOG_I(kTag, "first start: %.0f s, pipelines built %llu, queued %llu, frames presented %llu", t,
-                    static_cast<unsigned long long>(done), static_cast<unsigned long long>(pending),
-                    static_cast<unsigned long long>(g_presented.load(std::memory_order_relaxed)));
+        if (static_cast<int>(t) / 5 != g_logged) {
+            g_logged = static_cast<int>(t) / 5;
+            NXLOG_I(kTag, "first start: %.0f s, pipelines built %llu, queued %llu, frames presented %llu; last 3 s: %llu presents, "
+                          "longest gap %.2f s, %llu draws skipped, %llu ms pipeline stalls; a stall in progress for %llu ms",
+                    t, static_cast<unsigned long long>(done), static_cast<unsigned long long>(pending),
+                    static_cast<unsigned long long>(g_presented.load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(win_presents), win_gap, static_cast<unsigned long long>(win_skipped),
+                    static_cast<unsigned long long>(win_stall_ms), static_cast<unsigned long long>(rd.stall_ms));
         }
-        if ((empty_since >= 0 && t - empty_since >= 3.0) || t >= 600.0) {
-            NXLOG_I(kTag, "first start: splash closed after %.0f s (%s, %llu pipelines built)", t,
-                    t >= 600.0 ? "time limit" : "build queue empty", static_cast<unsigned long long>(done));
+        if (t >= 600.0) {
+            NXLOG_I(kTag, "first start: splash closed after %.0f s (time limit, %llu pipelines built)", t,
+                    static_cast<unsigned long long>(done));
             ::DestroyWindow(h);
             return 0;
         }
-        if (t - last_t >= 0.03) {
-            last_t = t;
+        // Held up by pipelines now: over the last 1.5 s fewer than 3 presents, and the replay thread spent 500 ms or more on
+        // pipelines or draws were skipped for unbuilt ones (many short stalls count, not only one long one). Shown again after
+        // 1.5 s of that (a later burst of first-time pipelines).
+        bool held = false;
+        if (rd.holding) {
+            nxrt::diag_progress();   // the game waits at its present on purpose: not a freeze
+            if (g_hidden) g_bad_since = t - 1.5;   // show it at once
+            held = true;
+        }
+        if (!held && g_ready.size() >= 2) {
+            size_t k = g_ready.size() - 1;
+            while (k > 0 && t - g_ready[k - 1].t <= 1.5) --k;
+            const ReadySample& a = g_ready[k];
+            const ReadySample& b = g_ready.back();
+            held = b.t - a.t >= 1.0 && b.presents - a.presents < 3 &&
+                   (b.stall_us - a.stall_us >= 500000 || b.skipped > a.skipped);
+        }
+        if (held) {
+            if (g_bad_since < 0) g_bad_since = t;
+        } else {
+            g_bad_since = -1;
+        }
+        if (!g_hidden && ready && !rd.holding) {
+            g_hidden = true;
+            ::ShowWindow(h, SW_HIDE);
+            NXLOG_I(kTag, "first start: splash hidden after %.0f s (the game presents normally, %llu pipelines built)", t,
+                    static_cast<unsigned long long>(done));
+        } else if (g_hidden && g_bad_since >= 0 && t - g_bad_since >= 1.5) {
+            g_hidden = false;
+            ::ShowWindow(h, SW_SHOWNOACTIVATE);
+            NXLOG_I(kTag, "first start: splash shown again after %.0f s (the game waits on pipelines)", t);
+        }
+        if (t - g_last_t >= 0.03) {
+            g_last_t = t;
             ::InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
@@ -437,6 +517,13 @@ void Run() {
     }
     g_hwnd.store(nullptr);
     g_first.store(false);
+    g_open.store(false);   // a later session may open it again
+}
+
+// Closes the splash if it is open (start failed, or the library stops): it must not outlive its session.
+void Close() {
+    g_closing.store(true);
+    if (HWND h = g_hwnd.load()) ::PostMessageW(h, WM_APP + 2, 0, 0);
 }
 
 // stage: VideoCore::LoadCallbackStage (2 complete, 5 building pipelines).
@@ -462,13 +549,23 @@ void OnProgress(void*, int stage, size_t value, size_t total) {
 void OpenIfFirstStart(const std::string& data_dir, uint64_t program_id) {
     char id[17];
     std::snprintf(id, sizeof id, "%016llx", static_cast<unsigned long long>(program_id));
-    const std::string store = data_dir + "\\cache\\shader\\" + id + "\\nvn_shader_store.bin";
+    // Where NVN-HLE keeps it: EDEN_NX2_NVN_CACHE_DIR when set (the library then uses that folder as it is), else
+    // <data dir>\cache\shader\<program id>.
+    const char* own_dir = std::getenv("EDEN_NX2_NVN_CACHE_DIR");
+    const std::string store = (own_dir && *own_dir) ? std::string{own_dir} + "\\nvn_shader_store.bin"
+                                                    : data_dir + "\\cache\\shader\\" + id + "\\nvn_shader_store.bin";
     WIN32_FILE_ATTRIBUTE_DATA fa{};
     const bool have = ::GetFileAttributesExA(store.c_str(), GetFileExInfoStandard, &fa) &&
                       (static_cast<uint64_t>(fa.nFileSizeHigh) << 32 | fa.nFileSizeLow) >= 1024;
     if (have || !nxrt::config_get_bool("nvnhle", "first_start_splash", true)) return;
     NXLOG_I(kTag, "no shader store yet (%s): first start, the pipelines are built before the first frame", store.c_str());
     g_first_since = std::chrono::steady_clock::now();
+    g_last_t = 0;
+    g_empty_since = -1;
+    g_logged = -1;
+    g_ready.clear();
+    g_hidden = false;
+    g_bad_since = -1;
     g_first.store(true);
     if (!g_open.exchange(true)) {
         g_closing.store(false);
@@ -509,11 +606,15 @@ bool start(const StartDesc& desc, std::string* error) {
         info.host.mapping_generation = MappingGeneration;
     }
     std::string err;
+    // Deterministic test runs: the guest sleep advances virtual time without waiting, so NVN-HLE's first-start hold
+    // (it sleeps through sleep_guest_ns) would spin. Off there; the library reads the process environment.
+    if (nxrt::tt::deterministic()) ::SetEnvironmentVariableA("EDEN_NX2_NVN_FIRST_START_HOLD", "0");
     ApplyConfiguredSettings();
     splash::g_owner = static_cast<HWND>(desc.native_window);
     N2denNvnhle::SetLoadProgress(&splash::OnProgress, nullptr);
     splash::OpenIfFirstStart(data_dir, desc.program_id);
     if (!N2denNvnhle::Start(info, &err)) {
+        splash::Close();
         NXLOG_E(kTag, "n2den NVN-HLE failed to start: %s", err.c_str());
         if (error) *error = err;
         return false;
@@ -531,6 +632,7 @@ bool start(const StartDesc& desc, std::string* error) {
 void stop() {
     if (!g_active.exchange(false)) return;
     debug::stop();
+    splash::Close();
     set_proc_resolver(nullptr);
     N2denNvnhle::Stop();
 }
@@ -573,6 +675,12 @@ bool request_screenshot(const std::string& png_path) {
 bool set_setting(const char* key, const char* value) { return N2denNvnhle::SetSetting(key, value); }
 std::string get_setting(const char* key) { return N2denNvnhle::GetSetting(key); }
 
+void set_splash_theme(const SplashTheme& t) {
+    const auto c = [](uint32_t rgb) { return RGB((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff); };
+    splash::kBg = c(t.bg); splash::kBorder = c(t.border); splash::kSunken = c(t.sunken);
+    splash::kText = c(t.text); splash::kDim = c(t.dim); splash::kGold = c(t.bar); splash::kGoldDeep = c(t.bar_deep);
+}
+
 void set_overlay(gfx::Overlay* overlay) {
     g_overlay.store(overlay);
     if (!overlay) {
@@ -605,6 +713,7 @@ bool active() { return false; }
 void resize(uint32_t, uint32_t) {}
 void notify_cpu_write(uint64_t, uint64_t) {}
 void set_overlay(gfx::Overlay*) {}
+void set_splash_theme(const SplashTheme&) {}
 bool set_setting(const char*, const char*) { return false; }
 bool request_screenshot(const std::string&) { return false; }
 std::string get_setting(const char*) { return {}; }
