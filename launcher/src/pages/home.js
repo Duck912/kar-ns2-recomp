@@ -240,10 +240,14 @@ async function renderOptions(el, ctx, cfg) {
 // ---- 3. build -----------------------------------------------------------------------------------------------------------
 function renderBuild(el, ctx, status) {
   let st = status;
-  // The clock: the launcher's start time, offset by the difference between its clock and this page's.
+  // The clock: the launcher's start time, offset by the difference between its clock and this page's. The offset is
+  // measured when a status arrives (st.now is the launcher's time then); computing it on every tick from a status that a
+  // long silent step (the main lift) never refreshes froze the clock.
+  let skew = 0;
+  const setStatus = (v) => { st = v; skew = st?.now ? Date.now() / 1000 - st.now : 0; };
+  setStatus(status);
   const clock = () => {
     if (!st?.started_at) return '';
-    const skew = st.now ? Date.now() / 1000 - st.now : 0;
     const end = st.finished_at && st.finished_at >= st.started_at ? st.finished_at + skew : Date.now() / 1000;
     const s = Math.max(0, Math.round(end - (st.started_at + skew)));
     const mmss = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -289,7 +293,7 @@ function renderBuild(el, ctx, status) {
     el.querySelector('#cancel')?.addEventListener('click', () => api('cancel_setup'));
     el.querySelector('#back')?.addEventListener('click', () => { wizStep = 'options'; ctx.go('home'); });
     el.querySelector('#retry')?.addEventListener('click', async () => {
-      try { await api('start_setup'); st = await api('setup_status'); draw(); } catch (e) { toast(errText(e), 'error'); }
+      try { await api('start_setup'); setStatus(await api('setup_status')); draw(); } catch (e) { toast(errText(e), 'error'); }
     });
     el.querySelector('#to-play')?.addEventListener('click', () => { wizStep = null; ctx.go('home'); });
     refreshIcons();
@@ -301,5 +305,5 @@ function renderBuild(el, ctx, status) {
     const log = el.querySelector('#log');
     if (log) { log.textContent = logLines.slice(-300).join('\n'); log.scrollTop = log.scrollHeight; }
   });
-  ctx.onSetup(async () => { st = await api('setup_status').catch(() => st); draw(); });
+  ctx.onSetup(async () => { setStatus(await api('setup_status').catch(() => st)); draw(); });
 }
