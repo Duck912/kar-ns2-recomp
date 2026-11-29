@@ -183,8 +183,10 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 const KAR_DEFAULTS: [(&str, &str, &str); 4] =
     [("kar", "fps", "60"), ("nvnhle", "upscaler", "console"), ("nvnhle", "vsync", "fifo"), ("play", "capture_mouse", "false")];
 
-/// The output a fresh install starts at: [am] resolution, and the window at the same size (apply() keeps the two together).
-pub const DEFAULT_RESOLUTION: (u32, u32) = (2560, 1440);
+/// The output a fresh install starts at: Automatic, an empty [am] resolution (the runtime takes the display's own height,
+/// xc2_boot.cpp kar_resolve_settings), and a window of 0x0 (the display's size, capped at 1440p in windowed mode). A fixed
+/// 2560x1440 default zoomed the picture in on 1080p displays.
+pub const DEFAULT_RESOLUTION: &str = "";
 
 /// Writes nxrt.ini's paths (kept: every other key, and a save folder the player chose). Used by setup and before every Play.
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
@@ -225,14 +227,13 @@ pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
             changed = true;
         }
     }
-    // 1440p output when no output was ever chosen. Only an absent key: an empty [am] resolution is the player's "Automatic"
-    // (the display's own size). The window gets the same size, as the resolution edit in apply() does, unless it has one.
+    // Automatic output when no output was ever chosen (only an absent key: a size the player picked is kept). The window
+    // follows the display too (0x0), as the resolution edit in apply() does for Automatic, unless it already has a size.
     if ini.get("am", "resolution").is_none() {
-        let (w, h) = DEFAULT_RESOLUTION;
-        ini.set("am", "resolution", &format!("{w}x{h}"));
+        ini.set("am", "resolution", DEFAULT_RESOLUTION);
         if ini.get("gfx", "window_width").is_none() && ini.get("gfx", "window_height").is_none() {
-            ini.set("gfx", "window_width", &w.to_string());
-            ini.set("gfx", "window_height", &h.to_string());
+            ini.set("gfx", "window_width", "0");
+            ini.set("gfx", "window_height", "0");
         }
         changed = true;
     }
@@ -323,9 +324,9 @@ mod tests {
         ensure_play_paths(&game, &p).unwrap();
         let ini = load(&game.join(GAME_INI)).unwrap();
         assert_eq!(ini.get("am", "operation_mode").as_deref(), Some("docked"));
-        assert_eq!(ini.get("am", "resolution").as_deref(), Some("2560x1440"));
-        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("2560"));
-        assert_eq!(ini.get("gfx", "window_height").as_deref(), Some("1440"));
+        assert_eq!(ini.get("am", "resolution").as_deref(), Some(""));
+        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("0"));
+        assert_eq!(ini.get("gfx", "window_height").as_deref(), Some("0"));
         assert_eq!(ini.get("kar", "fps").as_deref(), Some("60"));
         assert_eq!(ini.get("nvnhle", "upscaler").as_deref(), Some("console"));
         assert_eq!(ini.get("nvnhle", "vsync").as_deref(), Some("fifo"));
@@ -350,16 +351,16 @@ mod tests {
         assert_eq!(ini.get("kar", "fps").as_deref(), Some("30"));
         assert_eq!(ini.get("play", "capture_mouse").as_deref(), Some("false"));
         assert_eq!(ini.get("nvnhle", "upscaler").as_deref(), Some("dlss"));
-        // no output chosen yet: 1440p, the window with it
-        assert_eq!(ini.get("am", "resolution").as_deref(), Some("2560x1440"));
-        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("2560"));
-
-        // "Automatic" (an empty [am] resolution) and a chosen window size are the player's: kept
-        fs::write(game.join(GAME_INI), "[am]\nresolution =\n\n[gfx]\nwindow_width = 0\nwindow_height = 0\n").unwrap();
-        ensure_play_paths(&game, &p).unwrap();
-        let ini = load(&game.join(GAME_INI)).unwrap();
+        // no output chosen yet: Automatic, the window with it
         assert_eq!(ini.get("am", "resolution").as_deref(), Some(""));
         assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("0"));
+
+        // a size the player chose is theirs: kept
+        fs::write(game.join(GAME_INI), "[am]\nresolution = 1920x1080\n\n[gfx]\nwindow_width = 1920\nwindow_height = 1080\n").unwrap();
+        ensure_play_paths(&game, &p).unwrap();
+        let ini = load(&game.join(GAME_INI)).unwrap();
+        assert_eq!(ini.get("am", "resolution").as_deref(), Some("1920x1080"));
+        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("1920"));
     }
 
     #[test]

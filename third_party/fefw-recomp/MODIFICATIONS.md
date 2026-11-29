@@ -298,3 +298,6 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
   - `runtime/src/gfx/nvn/nvn_n2den.cpp`: a saved `[nvnhle] upscaler = off` runs as Console (`nvn_upscaler = Auto`); NVN-HLE's bilinear Copy left Kirby Air Riders' picture broken.
   - `runtime/src/gfx/play/play_ui.cpp`: the F1 Upscaler card no longer offers Off, and Console is labelled as the game's own NDSR (drawn by NVIDIA DLSS); the Render scale hint says the same.
   - `runtime/src/gfx/overlay.cpp`: the overlay's Upscaler line reads Console (game NDSR).
+
+- **2026-11-29 (F1 output resolution: Automatic):**
+  - `runtime/src/gfx/play/play_ui.cpp`, `play.cpp`, `play_types.h`: the Display page's Output resolution offers Automatic (an empty `[am] resolution`, the display's own height); `out_height = 0` stands for it.

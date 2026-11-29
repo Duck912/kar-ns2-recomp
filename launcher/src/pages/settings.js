@@ -17,9 +17,9 @@ const SECTIONS = [
   {
     title: 'settings.sec.picture', icon: 'monitor', file: 'game',
     fields: [
-      // [am] resolution is "WxH"; empty means automatic (Kirby: the display's own size). A new install starts at 2560x1440
+      // [am] resolution is "WxH"; empty means automatic (Kirby: the display's own size). A new install starts at Automatic
       // (settings.rs DEFAULT_RESOLUTION), so that is what an absent key shows.
-      { id: 'resolution', type: 'select', label: 'settings.resolution.label', sec: 'am', key: 'resolution', def: '2560x1440',
+      { id: 'resolution', type: 'select', label: 'settings.resolution.label', sec: 'am', key: 'resolution', def: '',
         options: [['', 'settings.resolution.auto'], ['1280x720', '720p'], ['1920x1080', '1080p'],
           ['2560x1440', '1440p'], ['3840x2160', '2160p (4K)']],
         hint: 'settings.resolution.hint' },

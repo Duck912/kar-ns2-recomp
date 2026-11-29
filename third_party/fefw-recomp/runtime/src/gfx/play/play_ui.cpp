@@ -914,23 +914,27 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
     card_group("窗口与输出", "Window & Output");
     {   // the output resolution: what the game renders its final picture at (and is told its TV is, [am] resolution); the upscaler
         // modes on the Graphics page are shares of it. Not the window: a 4K output in a smaller window is scaled down to it.
-        static constexpr int kOutH[] = {1080, 1440, 2160};
-        static constexpr const char* kOutZh[] = {"1920x1080 (1080p)", "2560x1440 (1440p)", "3840x2160 (4K)"};
-        static constexpr const char* kOutEn[] = {"1920x1080 (1080p)", "2560x1440 (1440p)", "3840x2160 (4K)"};
+        // 0 = Automatic (an empty [am] resolution): the height of the display the game is on (xc2_boot.cpp).
+        static constexpr int kOutH[] = {0, 1080, 1440, 2160};
+        static constexpr const char* kOutZh[] = {"自动 (显示器尺寸)", "1920x1080 (1080p)", "2560x1440 (1440p)", "3840x2160 (4K)"};
+        static constexpr const char* kOutEn[] = {"Automatic (the display's size)", "1920x1080 (1080p)", "2560x1440 (1440p)", "3840x2160 (4K)"};
         int oi = 0;
-        for (int i = 0; i < 3; ++i)
-            if (std::abs(kOutH[i] - p.edit.game3d.out_height) < std::abs(kOutH[oi] - p.edit.game3d.out_height)) oi = i;
+        if (p.edit.game3d.out_height > 0) {
+            oi = 1;
+            for (int i = 1; i < 4; ++i)
+                if (std::abs(kOutH[i] - p.edit.game3d.out_height) < std::abs(kOutH[oi] - p.edit.game3d.out_height)) oi = i;
+        }
         if (card_choice("out_res", "输出分辨率", "Output resolution",
                         "游戏最终画面的分辨率（相当于主机所接电视的分辨率）。「画质」页的超分模式按它的百分比渲染 3D 场景。通常设为显示器的分辨率；它与窗口大小无关，窗口更小时画面会缩小显示。重启后生效。",
                         "The resolution the game renders its final picture at (the TV resolution the console would be connected to). The "
                         "upscaler modes on the Graphics page render the 3D scene at a share of it. Usually your monitor's resolution; it is "
                         "not the window size - a smaller window shows it scaled down. Takes effect after a restart.",
-                        &oi, kOutZh, kOutEn, 3, !render_scale_live() || native_output())) {
+                        &oi, kOutZh, kOutEn, 4, !render_scale_live() || native_output())) {
             p.edit.game3d.out_height = kOutH[oi];
             mark(p);
             if (render_scale_live()) {   // the game applies it while it runs: save at once
-                char res[32];
-                std::snprintf(res, sizeof res, "%dx%d", kOutH[oi] * 16 / 9, kOutH[oi]);
+                char res[32] = "";
+                if (kOutH[oi] > 0) std::snprintf(res, sizeof res, "%dx%d", kOutH[oi] * 16 / 9, kOutH[oi]);
                 std::string err;
                 if (!config_write("am", "resolution", res, &err)) NXLOG_W("play", "cannot save [am] resolution: %s", err.c_str());
             }
