@@ -129,13 +129,13 @@ def nvnhle_dist(repo):
 xcde.nvnhle_dist = nvnhle_dist
 
 
-# The prebuilt NVN-HLE library a checkout links against: n2den-nvnhle-0.5.1-windows-x64.zip (its source,
-# n2den-nvnhle-src-0.5.1.zip, beside it), attached to this repository's nvnhle-0.5.1 release. Later NVN-HLE builds keep
-# the version 0.5.1 and replace that release's zips: only the SHA-256 below changes. KAR_NVNHLE_DIST (a folder with
+# The prebuilt NVN-HLE library a checkout links against: n2den-nvnhle-0.5.2-windows-x64.zip (its source,
+# n2den-nvnhle-src-0.5.2.zip, beside it), attached to this repository's nvnhle-0.5.2 release (0.5.1 plus Kirby's red
+# shadow and menu label fixes; XC2 and XC:DE stay on 0.5.1 for now). KAR_NVNHLE_DIST (a folder with
 # lib/n2den_nvnhle_bundle.lib and include/nvnhle/embed.h) wins over the download, for a library built locally.
-NVNHLE_VERSION = "0.5.1"
-NVNHLE_URL = "https://github.com/Duck912/kar-ns2-recomp/releases/download/nvnhle-0.5.1/n2den-nvnhle-0.5.1-windows-x64.zip"
-NVNHLE_SHA256 = "c18c37c9f1c6315010a9a08e3c841db66ab7ab345ffc740f836442a13d0030bd"
+NVNHLE_VERSION = "0.5.2"
+NVNHLE_URL = "https://github.com/Duck912/kar-ns2-recomp/releases/download/nvnhle-0.5.2/n2den-nvnhle-0.5.2-windows-x64.zip"
+NVNHLE_SHA256 = "43fcde06b26092374bb65e71b0a8b4f1e923e14e41441d733042bad1335545ed"
 
 
 def step_nvnhle(r, repo):
